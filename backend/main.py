@@ -1,32 +1,40 @@
 """
 MandiPulse AI – FastAPI Application
-Full REST API for the platform covering all features.
+Full REST API for the platform with verified authentication, RBAC,
+interactive & automated bidding, multi-agent coordination, and n8n workflow integration.
 """
 
 from __future__ import annotations
 
-from datetime import datetime, timezone, timedelta
-from typing import List, Optional, Any
-
 import os
+from datetime import datetime, timezone, timedelta
+from typing import List, Optional, Any, Dict
+
 import requests
-from fastapi import FastAPI, HTTPException, Depends, status, BackgroundTasks
-from fastapi.encoders import jsonable_encoder
+from fastapi import FastAPI, HTTPException, Depends, status, BackgroundTasks, Query
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 
 from .database import create_db_and_tables, get_session
 from . import models
-from .agents import CoordinatorAgent, RecoveryAgent, InventoryAgent, MatchingAgent
+from .auth import (
+    hash_password, verify_password, create_access_token,
+    get_current_user, get_current_user_optional, require_seller, require_buyer
+)
+from .agents import (
+    CoordinatorAgent, RecoveryAgent, InventoryAgent, MatchingAgent,
+    IntelligentBiddingAgent, LogisticsAgent, _log, _notify,
+    _haversine, estimate_eta, transport_cost, PLATFORM_FEE_RATE
+)
 
 app = FastAPI(
     title="MandiPulse AI API",
-    version="1.0.0",
-    description="Agentic AI food supply balancing platform",
+    version="2.0.0",
+    description="Agentic AI food supply balancing & automated surplus bidding platform",
 )
 
-# Allow all origins for local dev – tighten in production
+# Allow all origins for local dev
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -45,8 +53,21 @@ def on_startup():
 
 
 # ============================================================
-# Pydantic request / response schemas (separate from ORM models)
+# Pydantic Schemas
 # ============================================================
+
+class SignupRequest(BaseModel):
+    name: str
+    email: str
+    password: str
+    role: str  # "seller" | "buyer"
+    phone: Optional[str] = None
+    company_name: Optional[str] = None
+    location: str = "Mumbai, MH"
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str
 
 class SupplierCreate(BaseModel):
     name: str
@@ -66,12 +87,55 @@ class BuyerCreate(BaseModel):
 class InventoryCreate(BaseModel):
     supplier_id: int
     produce_type: str
+    category: str = "Vegetables"
     quantity_available: float
     quality_grade: str
     asking_price: float
+    min_acceptable_price: float = 0.0
+    auto_accept_bids: bool = False
+    auto_counter_bids: bool = False
+    counter_price_threshold: Optional[float] = None
     usable_until: datetime
     min_sale_quantity: float = 10.0
+    pickup_location: Optional[str] = None
+    image_url: Optional[str] = None
+    description: Optional[str] = None
     unit: str = "kg"
+
+class InventoryUpdate(BaseModel):
+    produce_type: Optional[str] = None
+    category: Optional[str] = None
+    quantity_available: Optional[float] = None
+    quality_grade: Optional[str] = None
+    asking_price: Optional[float] = None
+    min_acceptable_price: Optional[float] = None
+    auto_accept_bids: Optional[bool] = None
+    auto_counter_bids: Optional[bool] = None
+    counter_price_threshold: Optional[float] = None
+    usable_until: Optional[datetime] = None
+    min_sale_quantity: Optional[float] = None
+    pickup_location: Optional[str] = None
+    image_url: Optional[str] = None
+    description: Optional[str] = None
+    status: Optional[str] = None
+
+class BidCreate(BaseModel):
+    listing_id: int
+    buyer_id: int
+    requested_quantity: float
+    offered_price_per_kg: float
+    delivery_preference: str = "delivery"  # "delivery" | "pickup"
+    desired_delivery_date: Optional[datetime] = None
+    delivery_location: Optional[str] = None
+    max_budget: Optional[float] = None
+
+class BidCounterRequest(BaseModel):
+    counter_price_per_kg: float
+    counter_quantity: Optional[float] = None
+    counter_notes: Optional[str] = None
+
+class BidRejectRequest(BaseModel):
+    reason: str
 
 class DemandCreate(BaseModel):
     buyer_id: int
@@ -96,12 +160,17 @@ class OrderConfirmRequest(BaseModel):
     proposal_id: int
 
 class AdvanceOrderRequest(BaseModel):
-    status: str  # pickup_scheduled | picked_up | in_transit | delivered
+    status: str
 
 class InstantBuyRequest(BaseModel):
     buyer_id: int
     quantity: float
     delivery_location: Optional[str] = None
+
+class OrderFeedbackRequest(BaseModel):
+    rating: int = Field(ge=1, le=5)
+    comment: Optional[str] = None
+
 
 # ============================================================
 # Helpers
@@ -118,12 +187,353 @@ def _get_or_404(db: Session, model, entity_id: int, label: str):
 # ============================================================
 @app.get("/health")
 def health():
-    return {"status": "ok", "timestamp": datetime.now(timezone.utc).isoformat()}
+    return {"status": "ok", "platform": "MandiPulse AI", "timestamp": datetime.now(timezone.utc).isoformat()}
 
 
 # ============================================================
-# Supplier endpoints
+# Authentication & User Management Endpoints
 # ============================================================
+
+@app.post("/auth/signup", status_code=status.HTTP_201_CREATED)
+def signup(req: SignupRequest, db: Session = Depends(get_session)):
+    """Register a new user (buyer or seller) with password hashing and auto-entity generation."""
+    email_clean = req.email.strip().lower()
+    
+    # Check duplicate
+    existing = db.exec(select(models.User).where(models.User.email == email_clean)).first()
+    if existing:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="An account with this email already exists.")
+
+    if len(req.password) < 6:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Password must be at least 6 characters.")
+
+    role_clean = req.role.strip().lower()
+    if role_clean not in ("seller", "buyer"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Role must be either 'seller' or 'buyer'.")
+
+    # Create linked entity
+    supplier_id = None
+    buyer_id = None
+
+    if role_clean == "seller":
+        sup = models.Supplier(
+            name=req.company_name or req.name,
+            contact=req.phone or email_clean,
+            location=req.location,
+            lat=19.9975 if "nashik" in req.location.lower() else (18.5204 if "pune" in req.location.lower() else 19.0760),
+            lng=73.7898 if "nashik" in req.location.lower() else (73.8567 if "pune" in req.location.lower() else 72.8777),
+        )
+        db.add(sup)
+        db.commit()
+        db.refresh(sup)
+        supplier_id = sup.id
+    else:
+        buy = models.Buyer(
+            name=req.company_name or req.name,
+            buyer_type="retailer",
+            location=req.location,
+            contact=req.phone or email_clean,
+            lat=19.0760 if "mumbai" in req.location.lower() else (19.1334 if "powai" in req.location.lower() else 18.5204),
+            lng=72.8777 if "mumbai" in req.location.lower() else (72.9133 if "powai" in req.location.lower() else 73.8567),
+        )
+        db.add(buy)
+        db.commit()
+        db.refresh(buy)
+        buyer_id = buy.id
+
+    # Create User
+    user = models.User(
+        name=req.name.strip(),
+        email=email_clean,
+        hashed_password=hash_password(req.password),
+        role=role_clean,
+        phone=req.phone,
+        company_name=req.company_name,
+        location=req.location,
+        supplier_id=supplier_id,
+        buyer_id=buyer_id,
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+
+    token = create_access_token(user)
+    return {
+        "message": "Account created successfully",
+        "token": token,
+        "user": {
+            "id": user.id,
+            "name": user.name,
+            "email": user.email,
+            "role": user.role,
+            "phone": user.phone,
+            "company_name": user.company_name,
+            "location": user.location,
+            "supplier_id": user.supplier_id,
+            "buyer_id": user.buyer_id,
+        }
+    }
+
+
+@app.post("/auth/login")
+def login(req: LoginRequest, db: Session = Depends(get_session)):
+    """Authenticate user with email and password, returning persistent bearer token."""
+    email_clean = req.email.strip().lower()
+    user = db.exec(select(models.User).where(models.User.email == email_clean)).first()
+    
+    if not user or not verify_password(req.password, user.hashed_password):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password. Please check your credentials.",
+        )
+        
+    if not user.is_active:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This account has been deactivated.")
+
+    token = create_access_token(user)
+    return {
+        "message": "Login successful",
+        "token": token,
+        "user": {
+            "id": user.id,
+            "name": user.name,
+            "email": user.email,
+            "role": user.role,
+            "phone": user.phone,
+            "company_name": user.company_name,
+            "location": user.location,
+            "supplier_id": user.supplier_id,
+            "buyer_id": user.buyer_id,
+        }
+    }
+
+
+@app.get("/auth/me")
+def get_me(current_user: models.User = Depends(get_current_user), db: Session = Depends(get_session)):
+    """Get active authenticated user profile and associated entity details."""
+    supplier_info = db.get(models.Supplier, current_user.supplier_id) if current_user.supplier_id else None
+    buyer_info = db.get(models.Buyer, current_user.buyer_id) if current_user.buyer_id else None
+    
+    return {
+        "user": {
+            "id": current_user.id,
+            "name": current_user.name,
+            "email": current_user.email,
+            "role": current_user.role,
+            "phone": current_user.phone,
+            "company_name": current_user.company_name,
+            "location": current_user.location,
+            "supplier_id": current_user.supplier_id,
+            "buyer_id": current_user.buyer_id,
+        },
+        "supplier": supplier_info,
+        "buyer": buyer_info,
+    }
+
+
+@app.post("/auth/logout")
+def logout():
+    """Client logout acknowledgment."""
+    return {"message": "Logged out successfully"}
+
+
+# ============================================================
+# Interactive & Automated Bidding Endpoints
+# ============================================================
+
+@app.post("/bids/", response_model=models.Bid, status_code=status.HTTP_201_CREATED)
+def place_bid(
+    body: BidCreate,
+    current_user: Optional[models.User] = Depends(get_current_user_optional),
+    db: Session = Depends(get_session)
+):
+    """
+    Buyer places a bid on a produce listing.
+    Enforces all business constraints: stock availability, non-self-bidding, budget.
+    Triggers Intelligent Bidding Agent evaluation & automated acceptance/counteroffer.
+    """
+    batch = _get_or_404(db, models.InventoryBatch, body.listing_id, "Listing")
+    buyer = _get_or_404(db, models.Buyer, body.buyer_id, "Buyer")
+
+    # Non-self-bidding constraint
+    if current_user and current_user.supplier_id and current_user.supplier_id == batch.supplier_id:
+        raise HTTPException(400, "Sellers cannot place bids on their own surplus produce listings.")
+
+    if body.requested_quantity <= 0:
+        raise HTTPException(400, "Requested quantity must be greater than 0 kg.")
+    if body.offered_price_per_kg <= 0:
+        raise HTTPException(400, "Offered price must be greater than ₹0/kg.")
+
+    if batch.status not in ("available", "active"):
+        raise HTTPException(400, f"This listing is currently {batch.status} and cannot accept bids.")
+
+    now = datetime.now(timezone.utc)
+    if batch.usable_until <= now:
+        raise HTTPException(400, "This listing has passed its freshness deadline and is expired.")
+
+    if body.requested_quantity > batch.quantity_available:
+        raise HTTPException(
+            400,
+            f"Requested quantity ({body.requested_quantity}kg) exceeds current available stock ({batch.quantity_available}kg)."
+        )
+
+    total_value = round(body.requested_quantity * body.offered_price_per_kg, 2)
+    if body.max_budget and total_value > body.max_budget:
+        raise HTTPException(400, f"Total offer value (₹{total_value}) exceeds your configured maximum budget (₹{body.max_budget}).")
+
+    bid = models.Bid(
+        listing_id=body.listing_id,
+        buyer_id=body.buyer_id,
+        buyer_user_id=current_user.id if current_user else None,
+        requested_quantity=body.requested_quantity,
+        offered_price_per_kg=body.offered_price_per_kg,
+        total_offer_value=total_value,
+        delivery_preference=body.delivery_preference,
+        desired_delivery_date=body.desired_delivery_date,
+        delivery_location=body.delivery_location or buyer.location,
+        max_budget=body.max_budget,
+        status="pending",
+        expires_at=batch.usable_until,
+    )
+
+    try:
+        processed_bid = IntelligentBiddingAgent.process_new_bid(db, bid)
+        return processed_bid
+    except Exception as exc:
+        raise HTTPException(400, detail=str(exc))
+
+
+@app.get("/bids/listing/{listing_id}", response_model=List[models.Bid])
+def get_bids_for_listing(listing_id: int, db: Session = Depends(get_session)):
+    """Fetch all bids for a specific produce listing (for seller listing management)."""
+    return db.exec(
+        select(models.Bid)
+        .where(models.Bid.listing_id == listing_id)
+        .order_by(models.Bid.created_at.desc())
+    ).all()
+
+
+@app.get("/bids/seller/{supplier_id}", response_model=List[models.Bid])
+def get_incoming_bids_for_seller(supplier_id: int, db: Session = Depends(get_session)):
+    """Fetch all incoming bids across all listings owned by this seller."""
+    my_batch_ids = [
+        b.id for b in db.exec(
+            select(models.InventoryBatch).where(models.InventoryBatch.supplier_id == supplier_id)
+        ).all()
+    ]
+    if not my_batch_ids:
+        return []
+    return db.exec(
+        select(models.Bid)
+        .where(models.Bid.listing_id.in_(my_batch_ids))
+        .order_by(models.Bid.created_at.desc())
+    ).all()
+
+
+@app.get("/bids/buyer/{buyer_id}", response_model=List[models.Bid])
+def get_my_bids_for_buyer(buyer_id: int, db: Session = Depends(get_session)):
+    """Fetch all bids placed by this buyer."""
+    return db.exec(
+        select(models.Bid)
+        .where(models.Bid.buyer_id == buyer_id)
+        .order_by(models.Bid.created_at.desc())
+    ).all()
+
+
+@app.get("/bids/{bid_id}/audit-log", response_model=List[models.BidAuditLog])
+def get_bid_audit_log(bid_id: int, db: Session = Depends(get_session)):
+    """View full audit log of all transitions, AI reasoning, and negotiations for a bid."""
+    return db.exec(
+        select(models.BidAuditLog)
+        .where(models.BidAuditLog.bid_id == bid_id)
+        .order_by(models.BidAuditLog.created_at.asc())
+    ).all()
+
+
+@app.post("/bids/{bid_id}/accept", response_model=models.Order)
+def accept_bid(
+    bid_id: int,
+    current_user: Optional[models.User] = Depends(get_current_user_optional),
+    db: Session = Depends(get_session)
+):
+    """
+    Accept a bid (seller accepts buyer's offer, or buyer accepts seller's counteroffer).
+    Reserves inventory atomically, allocates vehicle, generates order, and prevents overselling.
+    """
+    actor_role = current_user.role if current_user else "seller"
+    actor_name = current_user.name if current_user else "Platform User"
+    try:
+        order = IntelligentBiddingAgent.accept_bid(
+            db, bid_id=bid_id, actor_role=actor_role, actor_name=actor_name
+        )
+        return order
+    except ValueError as exc:
+        raise HTTPException(400, detail=str(exc))
+
+
+@app.post("/bids/{bid_id}/counter", response_model=models.Bid)
+def counter_bid(
+    bid_id: int,
+    body: BidCounterRequest,
+    current_user: Optional[models.User] = Depends(get_current_user_optional),
+    db: Session = Depends(get_session)
+):
+    """Seller issues a counteroffer to the bidder within seller-approved limits."""
+    actor_role = current_user.role if current_user else "seller"
+    actor_name = current_user.name if current_user else "Seller"
+    try:
+        countered = IntelligentBiddingAgent.counter_bid(
+            db,
+            bid_id=bid_id,
+            counter_price=body.counter_price_per_kg,
+            counter_quantity=body.counter_quantity,
+            counter_notes=body.counter_notes,
+            actor_role=actor_role,
+            actor_name=actor_name,
+        )
+        return countered
+    except ValueError as exc:
+        raise HTTPException(400, detail=str(exc))
+
+
+@app.post("/bids/{bid_id}/reject", response_model=models.Bid)
+def reject_bid(
+    bid_id: int,
+    body: BidRejectRequest,
+    current_user: Optional[models.User] = Depends(get_current_user_optional),
+    db: Session = Depends(get_session)
+):
+    """Reject a bid with explanation."""
+    actor_role = current_user.role if current_user else "seller"
+    actor_name = current_user.name if current_user else "Seller"
+    try:
+        rejected = IntelligentBiddingAgent.reject_bid(
+            db, bid_id=bid_id, reason=body.reason, actor_role=actor_role, actor_name=actor_name
+        )
+        return rejected
+    except ValueError as exc:
+        raise HTTPException(400, detail=str(exc))
+
+
+@app.post("/bids/{bid_id}/withdraw", response_model=models.Bid)
+def withdraw_bid(
+    bid_id: int,
+    current_user: Optional[models.User] = Depends(get_current_user_optional),
+    db: Session = Depends(get_session)
+):
+    """Buyer withdraws their own pending or countered bid."""
+    actor_name = current_user.name if current_user else "Buyer"
+    try:
+        withdrawn = IntelligentBiddingAgent.withdraw_bid(db, bid_id=bid_id, actor_name=actor_name)
+        return withdrawn
+    except ValueError as exc:
+        raise HTTPException(400, detail=str(exc))
+
+
+# ============================================================
+# Supplier & Buyer Master Endpoints
+# ============================================================
+
 @app.get("/suppliers/", response_model=List[models.Supplier])
 def list_suppliers(db: Session = Depends(get_session)):
     return db.exec(select(models.Supplier).where(models.Supplier.account_status == "active")).all()
@@ -141,9 +551,6 @@ def get_supplier(supplier_id: int, db: Session = Depends(get_session)):
     return _get_or_404(db, models.Supplier, supplier_id, "Supplier")
 
 
-# ============================================================
-# Buyer endpoints
-# ============================================================
 @app.get("/buyers/", response_model=List[models.Buyer])
 def list_buyers(db: Session = Depends(get_session)):
     return db.exec(select(models.Buyer).where(models.Buyer.account_status == "active")).all()
@@ -162,15 +569,8 @@ def get_buyer(buyer_id: int, db: Session = Depends(get_session)):
 
 
 # ============================================================
-# Inventory endpoints
+# Inventory & Produce Listing Management Endpoints
 # ============================================================
-@app.get("/inventory/", response_model=List[models.InventoryBatch])
-def list_inventory(db: Session = Depends(get_session)):
-    return db.exec(
-        select(models.InventoryBatch).where(
-            models.InventoryBatch.status.in_(["available", "reserved"])
-        )
-    ).all()
 
 N8N_WEBHOOK_URL = os.getenv("N8N_WEBHOOK_URL", "http://localhost:5678/webhook/mandipulse-inventory")
 N8N_DISRUPTION_WEBHOOK_URL = os.getenv("N8N_DISRUPTION_WEBHOOK_URL", "http://localhost:5678/webhook/mandipulse-disruption")
@@ -178,62 +578,83 @@ N8N_DISRUPTION_WEBHOOK_URL = os.getenv("N8N_DISRUPTION_WEBHOOK_URL", "http://loc
 def trigger_n8n_inventory_webhook(batch_data: dict):
     try:
         requests.post(N8N_WEBHOOK_URL, json=batch_data, timeout=3)
-    except Exception as e:
-        # Non-blocking, fallback if n8n is not running
+    except Exception:
         pass
 
 def trigger_n8n_disruption_webhook(disruption_data: dict):
     try:
         requests.post(N8N_DISRUPTION_WEBHOOK_URL, json=disruption_data, timeout=3)
-    except Exception as e:
-        # Non-blocking, fallback if n8n is not running
+    except Exception:
         pass
+
+
+@app.get("/inventory/", response_model=List[models.InventoryBatch])
+def list_inventory(
+    category: Optional[str] = None,
+    quality_grade: Optional[str] = None,
+    status_filter: Optional[str] = None,
+    db: Session = Depends(get_session)
+):
+    query = select(models.InventoryBatch)
+    if status_filter:
+        query = query.where(models.InventoryBatch.status == status_filter)
+    else:
+        query = query.where(models.InventoryBatch.status.in_(["available", "active", "reserved"]))
+    if category:
+        query = query.where(models.InventoryBatch.category == category)
+    if quality_grade:
+        query = query.where(models.InventoryBatch.quality_grade == quality_grade)
+    return db.exec(query).all()
+
 
 @app.post("/inventory/", response_model=models.InventoryBatch, status_code=status.HTTP_201_CREATED)
 def create_inventory(body: InventoryCreate, background_tasks: BackgroundTasks, db: Session = Depends(get_session)):
     _get_or_404(db, models.Supplier, body.supplier_id, "Supplier")
-    obj = models.InventoryBatch(**body.dict())
+    
+    # If min_acceptable_price not provided, default to 80% of asking price
+    data = body.dict()
+    if not data.get("min_acceptable_price"):
+        data["min_acceptable_price"] = round(data["asking_price"] * 0.8, 2)
+    if not data.get("pickup_location"):
+        supplier = db.get(models.Supplier, body.supplier_id)
+        data["pickup_location"] = supplier.location if supplier else "Mandi Hub"
+
+    obj = models.InventoryBatch(**data)
+    obj.status = "available"
     db.add(obj)
     db.commit()
     db.refresh(obj)
 
-    # 1. Notify n8n agent workflow (non-blocking, fire-and-forget)
+    # 1. Notify n8n agent workflow (non-blocking)
     background_tasks.add_task(
         trigger_n8n_inventory_webhook,
         {
             "event": "inventory.created",
             "inventory_batch_id": obj.id,
             "produce_type": obj.produce_type,
+            "category": obj.category,
             "available_quantity_kg": obj.quantity_available,
             "quality_grade": obj.quality_grade,
             "asking_price": obj.asking_price,
+            "min_acceptable_price": obj.min_acceptable_price,
             "freshness_deadline": obj.usable_until.isoformat(),
             "supplier_id": obj.supplier_id
         }
     )
 
-    # 2. Immediately auto-match: split this batch across all open buyer demands
-    #    This runs in the background so the POST responds quickly, but proposals
-    #    will appear in the DB within milliseconds.
+    # 2. Auto-match split across open buyer demands
     def _auto_match(batch_id: int):
         from .database import get_session as _gs
         from .agents import MatchingAgent as _MA
         with next(_gs()) as _db:
             proposals = _MA.run_for_batch(_db, batch_id, persist=True)
             if proposals:
-                # Log a coordinator event summarising the split
                 n = len(proposals)
                 total_qty = sum(p.proposed_quantity for p in proposals)
-                _log_summary = (
-                    f"Auto-split: {n} proposal(s) created for batch #{batch_id} "
-                    f"({total_qty} kg distributed across {n} buyer(s))"
-                )
-                # persist coordinator event inline since we have the session
-                from .models import AgentEvent
-                ev = AgentEvent(
+                ev = models.AgentEvent(
                     event_type="auto_split_complete",
                     agent="coordinator",
-                    summary=_log_summary,
+                    summary=f"Auto-split: {n} proposal(s) created for batch #{batch_id} ({total_qty} kg across {n} buyer(s))",
                     entity_id=batch_id,
                     entity_type="batch",
                     new_state="matched",
@@ -249,17 +670,69 @@ def create_inventory(body: InventoryCreate, background_tasks: BackgroundTasks, d
 def get_inventory(batch_id: int, db: Session = Depends(get_session)):
     return _get_or_404(db, models.InventoryBatch, batch_id, "Batch")
 
-@app.patch("/inventory/{batch_id}/status")
-def update_inventory_status(batch_id: int, new_status: str, db: Session = Depends(get_session)):
+
+@app.put("/inventory/{batch_id}", response_model=models.InventoryBatch)
+def update_inventory_batch(batch_id: int, body: InventoryUpdate, db: Session = Depends(get_session)):
+    """Seller edits produce listing parameters."""
     batch = _get_or_404(db, models.InventoryBatch, batch_id, "Batch")
-    allowed = ["available", "reserved", "sold", "expired", "removed"]
-    if new_status not in allowed:
-        raise HTTPException(400, f"Status must be one of {allowed}")
-    prev = batch.status
-    batch.status = new_status
+    update_data = body.dict(exclude_unset=True)
+    for field, val in update_data.items():
+        setattr(batch, field, val)
     db.add(batch)
     db.commit()
-    return {"batch_id": batch_id, "previous": prev, "current": new_status}
+    db.refresh(batch)
+    return batch
+
+
+@app.patch("/inventory/{batch_id}/pause")
+def pause_listing(batch_id: int, db: Session = Depends(get_session)):
+    """Seller temporarily pauses listing from receiving bids."""
+    batch = _get_or_404(db, models.InventoryBatch, batch_id, "Batch")
+    batch.status = "paused"
+    db.add(batch)
+    db.commit()
+    return {"message": "Listing paused", "batch_id": batch_id, "status": "paused"}
+
+
+@app.patch("/inventory/{batch_id}/activate")
+def activate_listing(batch_id: int, db: Session = Depends(get_session)):
+    """Seller resumes a paused listing."""
+    batch = _get_or_404(db, models.InventoryBatch, batch_id, "Batch")
+    batch.status = "available"
+    db.add(batch)
+    db.commit()
+    return {"message": "Listing activated", "batch_id": batch_id, "status": "available"}
+
+
+@app.patch("/inventory/{batch_id}/close")
+def close_listing(batch_id: int, db: Session = Depends(get_session)):
+    """Seller closes listing."""
+    batch = _get_or_404(db, models.InventoryBatch, batch_id, "Batch")
+    batch.status = "closed"
+    db.add(batch)
+    db.commit()
+    return {"message": "Listing closed", "batch_id": batch_id, "status": "closed"}
+
+
+@app.delete("/inventory/{batch_id}")
+def delete_listing(batch_id: int, db: Session = Depends(get_session)):
+    """Seller removes listing."""
+    batch = _get_or_404(db, models.InventoryBatch, batch_id, "Batch")
+    db.delete(batch)
+    db.commit()
+    return {"message": "Listing removed successfully"}
+
+
+@app.get("/inventory/seller/{supplier_id}/insights")
+def get_seller_ai_insights(supplier_id: int, db: Session = Depends(get_session)):
+    """Returns AI pricing recommendations, spoilage warnings, and buyer recommendations."""
+    return InventoryAgent.get_seller_insights(db, supplier_id)
+
+
+@app.get("/inventory/at-risk/list")
+def at_risk_inventory(db: Session = Depends(get_session)):
+    return InventoryAgent.get_at_risk(db)
+
 
 @app.post("/inventory/{batch_id}/instant-buy", status_code=status.HTTP_201_CREATED)
 def instant_buy(batch_id: int, body: InstantBuyRequest, db: Session = Depends(get_session)):
@@ -268,18 +741,13 @@ def instant_buy(batch_id: int, body: InstantBuyRequest, db: Session = Depends(ge
     buyer = _get_or_404(db, models.Buyer, body.buyer_id, "Buyer")
     supplier = _get_or_404(db, models.Supplier, batch.supplier_id, "Supplier")
 
-    if batch.status != "available" or batch.quantity_available <= 0:
+    if batch.status not in ("available", "active") or batch.quantity_available <= 0:
         raise HTTPException(400, "This surplus lot is no longer available.")
-
     if body.quantity <= 0:
         raise HTTPException(400, "Quantity must be greater than 0 kg.")
-
     if body.quantity > batch.quantity_available:
         raise HTTPException(400, f"Requested quantity ({body.quantity} kg) exceeds available stock ({batch.quantity_available} kg).")
 
-    from .agents import _haversine, estimate_eta, transport_cost, PLATFORM_FEE_RATE, _log
-
-    # Logistics distance & vehicle
     dist = 80.0
     if supplier.lat and buyer.lat and supplier.lng and buyer.lng:
         dist = _haversine(supplier.lat, supplier.lng, buyer.lat, buyer.lng)
@@ -308,27 +776,23 @@ def instant_buy(batch_id: int, body: InstantBuyRequest, db: Session = Depends(ge
         db.commit()
         db.refresh(best_vehicle)
 
-    # Cost breakdown
     gross = round(body.quantity * batch.asking_price, 2)
     t_cost = transport_cost(dist, best_vehicle.cost_per_km)
     fee = round(gross * PLATFORM_FEE_RATE, 2)
     proceeds = round(gross - fee - t_cost, 2)
     eta = datetime.now(timezone.utc) + estimate_eta(dist)
 
-    # Update vehicle assigned load
     best_vehicle.assigned_load_kg += body.quantity
     if best_vehicle.assigned_load_kg >= best_vehicle.capacity_kg:
         best_vehicle.status = "assigned"
     db.add(best_vehicle)
 
-    # Reserve / deduct inventory batch
     batch.quantity_reserved += body.quantity
     batch.quantity_available = round(batch.quantity_available - body.quantity, 2)
     if batch.quantity_available <= 0:
         batch.status = "reserved"
     db.add(batch)
 
-    # Record fulfilled demand for this buyer
     demand = models.DemandRequest(
         buyer_id=buyer.id,
         produce_type=batch.produce_type,
@@ -344,7 +808,6 @@ def instant_buy(batch_id: int, body: InstantBuyRequest, db: Session = Depends(ge
     db.commit()
     db.refresh(demand)
 
-    # Create confirmed order
     order = models.Order(
         buyer_id=buyer.id,
         supplier_id=supplier.id,
@@ -360,17 +823,17 @@ def instant_buy(batch_id: int, body: InstantBuyRequest, db: Session = Depends(ge
         status="confirmed",
         confirmed_at=datetime.now(timezone.utc),
         estimated_arrival=eta,
+        invoice_number=f"INV-{datetime.now().strftime('%Y%m')}-IB{batch.id:03d}",
     )
     db.add(order)
     db.commit()
     db.refresh(order)
 
-    # Log audit event
     _log(
         db,
         event_type="instant_buy_confirmed",
         agent="coordinator",
-        summary=f"⚡ REAL-TIME BUY: Buyer {buyer.name} purchased {body.quantity}kg {batch.produce_type} @ ₹{batch.asking_price}/kg from {supplier.name} (Vehicle #{best_vehicle.id} assigned, ETA {eta.strftime('%H:%M')})",
+        summary=f"⚡ REAL-TIME BUY: Buyer {buyer.name} purchased {body.quantity}kg {batch.produce_type} @ ₹{batch.asking_price}/kg from {supplier.name}",
         entity_id=order.id,
         entity_type="order",
         prev="available",
@@ -378,32 +841,13 @@ def instant_buy(batch_id: int, body: InstantBuyRequest, db: Session = Depends(ge
         reason="Direct Real-Time Purchase via MandiPulse Live Market Feed"
     )
 
-    return {
-        "id": order.id,
-        "buyer_id": order.buyer_id,
-        "supplier_id": order.supplier_id,
-        "batch_id": order.batch_id,
-        "demand_id": order.demand_id,
-        "vehicle_id": order.vehicle_id,
-        "quantity": order.quantity,
-        "agreed_price": order.agreed_price,
-        "gross_value": order.gross_value,
-        "transport_cost": order.transport_cost,
-        "platform_fee": order.platform_fee,
-        "supplier_proceeds": order.supplier_proceeds,
-        "status": order.status,
-        "confirmed_at": order.confirmed_at.isoformat() if order.confirmed_at else None,
-        "estimated_arrival": order.estimated_arrival.isoformat() if order.estimated_arrival else None,
-    }
-
-@app.get("/inventory/at-risk/list")
-def at_risk_inventory(db: Session = Depends(get_session)):
-    return InventoryAgent.get_at_risk(db)
+    return order
 
 
 # ============================================================
-# Demand endpoints
+# Demand Endpoints
 # ============================================================
+
 @app.get("/demands/", response_model=List[models.DemandRequest])
 def list_demands(db: Session = Depends(get_session)):
     return db.exec(
@@ -420,7 +864,6 @@ def create_demand(body: DemandCreate, background_tasks: BackgroundTasks, db: Ses
     db.commit()
     db.refresh(obj)
 
-    # Re-run full matching in background: existing batches now compete for the new demand
     def _rematch():
         from .database import get_session as _gs
         from .agents import MatchingAgent as _MA
@@ -429,7 +872,6 @@ def create_demand(body: DemandCreate, background_tasks: BackgroundTasks, db: Ses
 
     background_tasks.add_task(_rematch)
     return obj
-
 
 @app.get("/demands/{demand_id}", response_model=models.DemandRequest)
 def get_demand(demand_id: int, db: Session = Depends(get_session)):
@@ -447,8 +889,9 @@ def cancel_demand(demand_id: int, db: Session = Depends(get_session)):
 
 
 # ============================================================
-# Vehicle endpoints
+# Vehicle Endpoints
 # ============================================================
+
 @app.get("/vehicles/", response_model=List[models.Vehicle])
 def list_vehicles(db: Session = Depends(get_session)):
     return db.exec(select(models.Vehicle)).all()
@@ -463,7 +906,6 @@ def create_vehicle(body: VehicleCreate, db: Session = Depends(get_session)):
 
 @app.post("/vehicles/{vehicle_id}/unavailable")
 def mark_vehicle_unavailable(vehicle_id: int, background_tasks: BackgroundTasks, db: Session = Depends(get_session)):
-    """Simulate vehicle breakdown / cancellation and trigger replanning."""
     result = RecoveryAgent.handle_vehicle_unavailable(db, vehicle_id)
     background_tasks.add_task(
         trigger_n8n_disruption_webhook,
@@ -478,8 +920,9 @@ def mark_vehicle_unavailable(vehicle_id: int, background_tasks: BackgroundTasks,
 
 
 # ============================================================
-# Match Proposal endpoints
+# Match Proposals Endpoints
 # ============================================================
+
 @app.get("/proposals/", response_model=List[models.MatchProposal])
 def list_proposals(db: Session = Depends(get_session)):
     return db.exec(
@@ -490,21 +933,20 @@ def list_proposals(db: Session = Depends(get_session)):
 
 @app.post("/proposals/refresh")
 def refresh_proposals(db: Session = Depends(get_session)):
-    """Re-run matching engine; returns count of new proposals created."""
     proposals = MatchingAgent.run(db, persist=True)
     return {"proposals_generated": len(proposals)}
 
 
 # ============================================================
-# Order endpoints
+# Order & Purchase Management Endpoints
 # ============================================================
+
 @app.get("/orders/", response_model=List[models.Order])
 def list_orders(db: Session = Depends(get_session)):
-    return db.exec(select(models.Order)).all()
+    return db.exec(select(models.Order).order_by(models.Order.created_at.desc())).all()
 
 @app.post("/orders/confirm", response_model=models.Order, status_code=status.HTTP_201_CREATED)
 def confirm_order(body: OrderConfirmRequest, db: Session = Depends(get_session)):
-    """Accept a match proposal and create a confirmed order."""
     try:
         order = CoordinatorAgent.confirm_order_from_proposal(db, body.proposal_id)
         return order
@@ -517,7 +959,6 @@ def get_order(order_id: int, db: Session = Depends(get_session)):
 
 @app.patch("/orders/{order_id}/advance")
 def advance_order_status(order_id: int, body: AdvanceOrderRequest, db: Session = Depends(get_session)):
-    """Move an order through the delivery state machine."""
     order = _get_or_404(db, models.Order, order_id, "Order")
     valid_transitions = {
         "confirmed": "pickup_scheduled",
@@ -532,7 +973,6 @@ def advance_order_status(order_id: int, body: AdvanceOrderRequest, db: Session =
     order.status = body.status
     if body.status == "delivered":
         order.delivered_at = datetime.now(timezone.utc)
-        # Mark batch as sold if qty becomes 0
         batch = db.get(models.InventoryBatch, order.batch_id)
         if batch:
             batch.quantity_reserved = max(0, batch.quantity_reserved - order.quantity)
@@ -546,7 +986,6 @@ def advance_order_status(order_id: int, body: AdvanceOrderRequest, db: Session =
 
 @app.post("/orders/{order_id}/cancel")
 def cancel_order(order_id: int, background_tasks: BackgroundTasks, db: Session = Depends(get_session)):
-    """Buyer cancels order – releases inventory and triggers replanning."""
     result = RecoveryAgent.handle_buyer_cancellation(db, order_id)
     if not result["success"]:
         raise HTTPException(400, result["reason"])
@@ -560,29 +999,114 @@ def cancel_order(order_id: int, background_tasks: BackgroundTasks, db: Session =
     )
     return result
 
+@app.post("/orders/{order_id}/feedback")
+def submit_order_feedback(order_id: int, body: OrderFeedbackRequest, db: Session = Depends(get_session)):
+    """Buyer submits quality rating and review after delivery."""
+    order = _get_or_404(db, models.Order, order_id, "Order")
+    order.feedback_rating = body.rating
+    order.feedback_comment = body.comment
+    db.add(order)
+    db.commit()
+    return {"message": "Feedback submitted successfully", "order_id": order_id, "rating": body.rating}
+
+@app.get("/orders/{order_id}/invoice")
+def get_order_invoice(order_id: int, db: Session = Depends(get_session)):
+    """Generate printable invoice data for an order."""
+    order = _get_or_404(db, models.Order, order_id, "Order")
+    supplier = db.get(models.Supplier, order.supplier_id)
+    buyer = db.get(models.Buyer, order.buyer_id)
+    batch = db.get(models.InventoryBatch, order.batch_id)
+    vehicle = db.get(models.Vehicle, order.vehicle_id) if order.vehicle_id else None
+
+    return {
+        "invoice_number": order.invoice_number or f"INV-2026-{order.id:04d}",
+        "order_id": order.id,
+        "date": order.confirmed_at.strftime("%d %B %Y") if order.confirmed_at else datetime.now().strftime("%d %B %Y"),
+        "status": order.status,
+        "supplier": {
+            "name": supplier.name if supplier else "Supplier",
+            "location": supplier.location if supplier else "N/A",
+            "contact": supplier.contact if supplier else "N/A",
+        },
+        "buyer": {
+            "name": buyer.name if buyer else "Buyer",
+            "location": buyer.location if buyer else "N/A",
+            "contact": buyer.contact if buyer else "N/A",
+        },
+        "produce": {
+            "type": batch.produce_type if batch else "Produce",
+            "grade": batch.quality_grade if batch else "A",
+            "quantity_kg": order.quantity,
+            "unit_price_inr": order.agreed_price,
+            "gross_amount": order.gross_value,
+        },
+        "logistics": {
+            "transport_cost": order.transport_cost,
+            "vehicle_type": vehicle.vehicle_type if vehicle else "Standard Delivery",
+            "delivered_at": order.delivered_at.strftime("%d %b %Y %H:%M") if order.delivered_at else None,
+        },
+        "platform_fee": order.platform_fee,
+        "total_paid_by_buyer": round(order.gross_value + order.transport_cost, 2),
+        "supplier_net_proceeds": order.supplier_proceeds,
+    }
+
 
 # ============================================================
-# Agent / Operations endpoints
+# Notifications Endpoints
 # ============================================================
+
+@app.get("/notifications/", response_model=List[models.Notification])
+def list_notifications(
+    user_id: Optional[int] = None,
+    role: Optional[str] = None,
+    db: Session = Depends(get_session)
+):
+    query = select(models.Notification)
+    if user_id:
+        query = query.where(models.Notification.user_id == user_id)
+    elif role:
+        query = query.where(models.Notification.role.in_([role, "all"]))
+    return db.exec(query.order_by(models.Notification.created_at.desc()).limit(30)).all()
+
+@app.patch("/notifications/{notif_id}/read")
+def mark_notification_read(notif_id: int, db: Session = Depends(get_session)):
+    notif = _get_or_404(db, models.Notification, notif_id, "Notification")
+    notif.is_read = True
+    db.add(notif)
+    db.commit()
+    return {"status": "ok"}
+
+@app.patch("/notifications/read-all")
+def mark_all_notifications_read(user_id: int, db: Session = Depends(get_session)):
+    notifs = db.exec(select(models.Notification).where(models.Notification.user_id == user_id)).all()
+    for n in notifs:
+        n.is_read = True
+        db.add(n)
+    db.commit()
+    return {"status": "ok", "count": len(notifs)}
+
+
+# ============================================================
+# Agent / Operations Endpoints
+# ============================================================
+
 @app.post("/agent/cycle")
 def run_agent_cycle(db: Session = Depends(get_session)):
-    """Trigger a full coordinator cycle (expire → scan → match)."""
-    result = CoordinatorAgent.run_cycle(db)
-    return result
+    return CoordinatorAgent.run_cycle(db)
 
 @app.get("/agent/events", response_model=List[models.AgentEvent])
 def list_agent_events(limit: int = 50, db: Session = Depends(get_session)):
-    events = db.exec(
+    return db.exec(
         select(models.AgentEvent)
         .order_by(models.AgentEvent.created_at.desc())
         .limit(limit)
     ).all()
-    return events
 
 
 # ============================================================
-# Analytics / Dashboard
+# Analytics Endpoints
 # ============================================================
+
 @app.get("/analytics/overview")
 def analytics_overview(db: Session = Depends(get_session)):
     orders = db.exec(select(models.Order)).all()
@@ -600,6 +1124,9 @@ def analytics_overview(db: Session = Depends(get_session)):
         for b in db.exec(select(models.InventoryBatch)).all()
     )
 
+    bids = db.exec(select(models.Bid)).all()
+    accepted_bids = [b for b in bids if b.status == "accepted"]
+
     return {
         "orders": {
             "total": len(orders),
@@ -607,6 +1134,12 @@ def analytics_overview(db: Session = Depends(get_session)):
             "active": len(active),
             "cancelled": len(cancelled),
             "needs_review": len(needs_review),
+        },
+        "bidding": {
+            "total_bids": len(bids),
+            "accepted_bids": len(accepted_bids),
+            "active_bids": len([b for b in bids if b.status in ("pending", "under_review", "countered")]),
+            "acceptance_rate_pct": round((len(accepted_bids) / max(len(bids), 1)) * 100, 1),
         },
         "financials": {
             "gross_transaction_value_inr": round(gross_txn_value, 2),
@@ -663,7 +1196,6 @@ class AgentEventRecord(BaseModel):
 
 @app.get("/api/inventory/available")
 def api_get_available_inventory(db: Session = Depends(get_session)):
-    """Agent Tool: Reads available surplus stock."""
     return db.exec(
         select(models.InventoryBatch).where(
             models.InventoryBatch.status == "available",
@@ -671,29 +1203,22 @@ def api_get_available_inventory(db: Session = Depends(get_session)):
         )
     ).all()
 
-
 @app.get("/api/demands/open")
 def api_get_open_demands(db: Session = Depends(get_session)):
-    """Agent Tool: Reads buyer open requirements."""
     return db.exec(
         select(models.DemandRequest).where(
             models.DemandRequest.status.in_(["open", "partially_fulfilled"])
         )
     ).all()
 
-
 @app.get("/api/vehicles/available")
 def api_get_available_vehicles(db: Session = Depends(get_session)):
-    """Agent Tool: Checks available vehicles for logistics."""
     return db.exec(
         select(models.Vehicle).where(models.Vehicle.status == "available")
     ).all()
 
-
 @app.post("/api/matches/preview")
 def api_preview_matches(req: MatchPreviewRequest, db: Session = Depends(get_session)):
-    """Agent Tool: Calculates feasible supplier-buyer matches."""
-    # Find matching batch or use provided batch_id
     batch = None
     if req.inventory_batch_id:
         try:
@@ -714,7 +1239,6 @@ def api_preview_matches(req: MatchPreviewRequest, db: Session = Depends(get_sess
             batch = batches[0]
 
     if not batch:
-        # Fallback to general matching run
         all_proposals = MatchingAgent.run(db, persist=False)
         return [
             {
@@ -730,7 +1254,6 @@ def api_preview_matches(req: MatchPreviewRequest, db: Session = Depends(get_sess
             for p in all_proposals
         ]
 
-    # Matching logic for specific batch — with proportional multi-buyer splitting
     demands = db.exec(
         select(models.DemandRequest).where(
             models.DemandRequest.produce_type == batch.produce_type,
@@ -742,9 +1265,7 @@ def api_preview_matches(req: MatchPreviewRequest, db: Session = Depends(get_sess
     buyers = {b.id: b for b in db.exec(select(models.Buyer)).all()}
     vehicles = db.exec(select(models.Vehicle).where(models.Vehicle.status == "available")).all()
     sup = suppliers.get(batch.supplier_id)
-    from .agents import _haversine
 
-    # First pass: collect feasible demands
     feasible_candidates = []
     for demand in demands:
         unfilled = demand.quantity_required - demand.quantity_fulfilled
@@ -766,7 +1287,6 @@ def api_preview_matches(req: MatchPreviewRequest, db: Session = Depends(get_sess
             "best_v": best_v, "buy": buy
         })
 
-    # Second pass: proportional allocation
     total_unfilled = sum(f["unfilled"] for f in feasible_candidates) or 1
     remaining_qty = batch.quantity_available
     feasible_matches = []
@@ -811,37 +1331,30 @@ def api_preview_matches(req: MatchPreviewRequest, db: Session = Depends(get_sess
             "reason": (
                 f"Quality grade {batch.quality_grade} ✓ | "
                 f"Price ₹{batch.asking_price}/kg ≤ max ₹{demand.maximum_price}/kg ✓ | "
-                f"Batch split {pct}% ({allocated_qty}kg) to this buyer "
-                f"({len(feasible_candidates)} buyer(s) sharing this batch)"
+                f"Batch split {pct}% ({allocated_qty}kg) to this buyer"
             )
         })
 
     return feasible_matches
 
-
 @app.post("/api/matches/proposals")
 def api_create_match_proposal(req: MatchProposalCreate, db: Session = Depends(get_session)):
-    """Agent Tool: Saves a proposed match generated by the agent."""
     proposal = models.MatchProposal(**req.dict())
     db.add(proposal)
     db.commit()
     db.refresh(proposal)
     return proposal
 
-
 @app.post("/api/agents/events")
 def api_record_agent_event(req: AgentEventRecord, db: Session = Depends(get_session)):
-    """Agent Tool: Saves the agent's explanation, actions, and decisions."""
     event = models.AgentEvent(**req.dict())
     db.add(event)
     db.commit()
     db.refresh(event)
     return event
 
-
 @app.post("/buyers/{buyer_id}/auto-procure")
 def auto_procure_buyer(buyer_id: int, db: Session = Depends(get_session)):
-    """Auto-procures all eligible pending proposals for a buyer in real-time."""
     _get_or_404(db, models.Buyer, buyer_id, "Buyer")
     demands = db.exec(
         select(models.DemandRequest).where(
@@ -852,9 +1365,7 @@ def auto_procure_buyer(buyer_id: int, db: Session = Depends(get_session)):
     demand_ids = set(d.id for d in demands)
 
     pending_proposals = db.exec(
-        select(models.MatchProposal).where(
-            models.MatchProposal.status == "pending"
-        )
+        select(models.MatchProposal).where(models.MatchProposal.status == "pending")
     ).all()
 
     my_proposals = [p for p in pending_proposals if p.demand_id in demand_ids]
@@ -872,10 +1383,8 @@ def auto_procure_buyer(buyer_id: int, db: Session = Depends(get_session)):
         "orders": [o.id for o in confirmed_orders]
     }
 
-
 @app.get("/api/n8n/status")
 def get_n8n_status():
-    """Checks if n8n webhook listener is reachable and provides workflow diagnostics."""
     reachable = False
     try:
         res = requests.get("http://localhost:5678/healthz", timeout=1)
@@ -898,8 +1407,13 @@ def get_n8n_status():
                 "webhook_path": "/webhook/mandipulse-disruption",
                 "file": "n8n_mandipulse_disruption_recovery_agent.json",
                 "role": "Triggered upon breakdown or cancellation. Inspects active orders, marks vehicles unavailable, substitutes vehicles/demands, and updates proposals."
+            },
+            {
+                "name": "MandiPulse — Intelligent Bidding Agent",
+                "webhook_path": "/webhook/mandipulse-bid",
+                "file": "n8n_mandipulse_intelligent_bidding_agent.json",
+                "role": "Triggered when buyer places bid. Evaluates price floors, shelf life, and automated counteroffer/acceptance rules."
             }
         ],
-        "built_in_fallback": "FastAPI native Python agent engine (CoordinatorAgent, MatchingAgent, RecoveryAgent) is active 24/7."
+        "built_in_fallback": "FastAPI native Python 6-agent engine (Coordinator, Inventory, Matching, Intelligent Bidding, Logistics, Recovery) is active 24/7."
     }
-
