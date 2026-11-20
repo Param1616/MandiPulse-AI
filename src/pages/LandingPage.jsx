@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 import { useAuth } from "../context/AuthContext";
 import {
-  Leaf,
   Store,
   ShoppingBag,
   Sparkles,
@@ -53,7 +52,7 @@ export default function LandingPage({ onNavigate }) {
             }}
           >
             <Sparkles size={14} />
-            MANDIPULSE AI · AGENTIC SURPLUS COORDINATION MESH
+            MANDIPULSE AI · MOVE SURPLUS. RECOVER VALUE. REDUCE FOOD LOSS.
           </div>
 
           <h1

@@ -7,7 +7,6 @@ import {
 import {
   TrendingUp, Package, ShoppingCart, Truck, AlertTriangle,
   Zap, RefreshCw, CheckCircle, GitCompare, AlertOctagon, XCircle, Cpu, Power, ShieldCheck,
-  Sparkles, Check
 } from "lucide-react";
 
 // ── helpers ────────────────────────────────────────────────────────────────
