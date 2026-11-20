@@ -1,69 +1,125 @@
 import { useState } from "react";
 import { useAuth } from "../context/AuthContext";
-import { api } from "../api";
 import { useToast } from "./Toast";
-import { X, UserCheck, Plus, Store, ShoppingBag, MapPin, Phone } from "lucide-react";
+import {
+  X,
+  Store,
+  ShoppingBag,
+  Mail,
+  Lock,
+  User,
+  Phone,
+  Building,
+  MapPin,
+  ArrowRight,
+  Sparkles,
+  CheckCircle2,
+  AlertCircle,
+} from "lucide-react";
 
 export default function LoginModal() {
   const {
     showLoginModal,
     closeLogin,
+    loginModalMode,
+    setLoginModalMode,
     loginModalRole,
     setLoginModalRole,
-    suppliers,
-    buyers,
-    loginAsSeller,
-    loginAsBuyer,
-    sellerUser,
-    buyerUser,
-    refreshUsers,
+    login,
+    signup,
+    loginDemoAccount,
   } = useAuth();
   const toast = useToast();
 
-  const [isRegistering, setIsRegistering] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
 
-  // New Supplier form state
-  const [newSupplier, setNewSupplier] = useState({
-    name: "",
-    contact: "",
-    location: "Nashik, MH",
-    lat: 19.9975,
-    lng: 73.7898,
+  // Sign In state
+  const [loginForm, setLoginForm] = useState({
+    email: "",
+    password: "",
   });
 
-  // New Buyer form state
-  const [newBuyer, setNewBuyer] = useState({
+  // Sign Up state
+  const [signupForm, setSignupForm] = useState({
     name: "",
-    buyer_type: "kitchen",
-    contact: "",
-    location: "Mumbai, MH",
-    lat: 19.076,
-    lng: 72.8777,
+    email: "",
+    phone: "",
+    company_name: "",
+    location: "Nashik, MH",
+    role: "seller",
+    password: "",
+    confirmPassword: "",
   });
 
   if (!showLoginModal) return null;
 
-  const handleRegister = async (e) => {
+  const handleLoginSubmit = async (e) => {
     e.preventDefault();
-    setSubmitting(true);
+    setError("");
+    if (!loginForm.email || !loginForm.password) {
+      setError("Please provide both email and password.");
+      return;
+    }
+    setLoading(true);
     try {
-      if (loginModalRole === "seller") {
-        const created = await api.createSupplier(newSupplier);
-        await refreshUsers();
-        loginAsSeller(created);
-        toast(`Registered & logged in as ${created.name}`, "success");
-      } else {
-        const created = await api.createBuyer(newBuyer);
-        await refreshUsers();
-        loginAsBuyer(created);
-        toast(`Registered & logged in as ${created.name}`, "success");
-      }
-      setIsRegistering(false);
+      const res = await login(loginForm.email, loginForm.password);
+      toast(`Welcome back, ${res.user.name}!`, "success");
     } catch (err) {
-      toast(err.message || "Registration failed", "error");
+      setError(err.message || "Invalid credentials. Please verify your email and password.");
     } finally {
-      setSubmitting(false);
+      setLoading(false);
+    }
+  };
+
+  const handleSignupSubmit = async (e) => {
+    e.preventDefault();
+    setError("");
+
+    if (!signupForm.name || !signupForm.email || !signupForm.password) {
+      setError("Name, email and password are required.");
+      return;
+    }
+
+    if (signupForm.password.length < 6) {
+      setError("Password must be at least 6 characters long.");
+      return;
+    }
+
+    if (signupForm.password !== signupForm.confirmPassword) {
+      setError("Passwords do not match. Please re-enter.");
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const res = await signup({
+        name: signupForm.name,
+        email: signupForm.email,
+        phone: signupForm.phone,
+        company_name: signupForm.company_name,
+        location: signupForm.location,
+        role: loginModalRole,
+        password: signupForm.password,
+      });
+      toast(`Account created! Logged in as ${res.user.name} (${res.user.role.toUpperCase()})`, "success");
+    } catch (err) {
+      setError(err.message || "Registration failed. Email may already be in use.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleQuickDemo = async (targetRole) => {
+    setError("");
+    setLoading(true);
+    try {
+      await loginDemoAccount(targetRole);
+      toast(`Logged in as Demo ${targetRole === "seller" ? "Farmer (Ramesh Sharma)" : "Buyer (Priya Patel)"}`, "success");
+    } catch (err) {
+      setError(err.message || "Failed to log in with demo account.");
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -71,376 +127,377 @@ export default function LoginModal() {
     <div className="modal-backdrop" onClick={closeLogin}>
       <div
         className="modal-box glass-card"
-        style={{ maxWidth: 540, width: "95%", padding: 0 }}
+        style={{
+          maxWidth: 520,
+          width: "95%",
+          padding: 0,
+          borderRadius: "var(--r-lg)",
+          overflow: "hidden",
+          boxShadow: "0 24px 64px rgba(0,0,0,0.22)",
+        }}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header */}
-        <div className="card-header" style={{ borderBottom: "1px solid var(--border-subtle)" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            {loginModalRole === "seller" ? (
-              <div
-                style={{
-                  width: 34,
-                  height: 34,
-                  borderRadius: "var(--r-sm)",
-                  background: "var(--lite-green-dim)",
-                  color: "var(--lite-green)",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <Store size={18} />
-              </div>
-            ) : (
-              <div
-                style={{
-                  width: 34,
-                  height: 34,
-                  borderRadius: "var(--r-sm)",
-                  background: "var(--burgundy-dim)",
-                  color: "var(--burgundy)",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <ShoppingBag size={18} />
-              </div>
-            )}
+        <div
+          className="card-header"
+          style={{
+            padding: "20px 24px",
+            borderBottom: "1px solid var(--border-subtle)",
+            background: "linear-gradient(135deg, rgba(255,255,255,0.95) 0%, rgba(240,246,242,0.8) 100%)",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+            <div
+              style={{
+                width: 38,
+                height: 38,
+                borderRadius: "var(--r-sm)",
+                background: loginModalRole === "seller" ? "var(--lite-green-dim)" : "var(--burgundy-dim)",
+                color: loginModalRole === "seller" ? "var(--lite-green)" : "var(--burgundy)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              {loginModalRole === "seller" ? <Store size={20} /> : <ShoppingBag size={20} />}
+            </div>
             <div>
-              <h2 style={{ fontSize: 17, margin: 0 }}>
-                {loginModalRole === "seller" ? "Seller / Farmer Access" : "Institutional Buyer Access"}
+              <h2 style={{ fontSize: 18, margin: 0, color: "var(--cream)", fontWeight: 700 }}>
+                {loginModalMode === "signup"
+                  ? `Register as a ${loginModalRole === "seller" ? "Seller / Farmer" : "Commercial Buyer"}`
+                  : `Sign In to MandiPulse AI`}
               </h2>
-              <p style={{ margin: 0, fontSize: 12, color: "var(--text-subtle)" }}>
-                {isRegistering
-                  ? "Register a new entity on MandiPulse"
-                  : "Select an active account or create a new profile"}
+              <p style={{ margin: "2px 0 0 0", fontSize: 12.5, color: "var(--text-subtle)" }}>
+                {loginModalRole === "seller"
+                  ? "Sell farm surplus, set price floors & manage bidding"
+                  : "Procure verified fresh surplus & participate in live bidding"}
               </p>
             </div>
           </div>
-          <button className="btn-ghost" style={{ padding: 6 }} onClick={closeLogin}>
-            <X size={16} />
+          <button className="btn-ghost" style={{ padding: 6, borderRadius: "50%" }} onClick={closeLogin}>
+            <X size={18} />
           </button>
         </div>
 
-        {/* Role Switcher Tabs */}
+        {/* Role & Mode Switcher */}
         <div
           style={{
             display: "flex",
-            background: "rgba(240, 234, 224, 0.6)",
-            padding: "4px 16px",
+            flexDirection: "column",
             borderBottom: "1px solid var(--border-subtle)",
-            gap: 8,
+            background: "rgba(240, 234, 224, 0.4)",
           }}
         >
-          <button
-            type="button"
-            className={`btn btn-sm ${loginModalRole === "seller" ? "btn-primary" : "btn-ghost"}`}
-            style={{ flex: 1, borderRadius: 20 }}
-            onClick={() => {
-              setLoginModalRole("seller");
-              setIsRegistering(false);
-            }}
-          >
-            <Store size={14} />
-            <span>I want to Sell (Farmer/Mandi)</span>
-          </button>
-          <button
-            type="button"
-            className={`btn btn-sm ${loginModalRole === "buyer" ? "btn-primary" : "btn-ghost"}`}
-            style={{ flex: 1, borderRadius: 20 }}
-            onClick={() => {
-              setLoginModalRole("buyer");
-              setIsRegistering(false);
-            }}
-          >
-            <ShoppingBag size={14} />
-            <span>I want to Buy (Wholesale/Kitchen)</span>
-          </button>
+          {/* Target Role Selector */}
+          <div style={{ display: "flex", padding: "8px 16px 4px 16px", gap: 8 }}>
+            <button
+              type="button"
+              className={`btn btn-sm ${loginModalRole === "seller" ? "btn-primary" : "btn-ghost"}`}
+              style={{
+                flex: 1,
+                borderRadius: 20,
+                fontSize: 12,
+                background: loginModalRole === "seller" ? "var(--lite-green)" : undefined,
+                borderColor: loginModalRole === "seller" ? "var(--lite-green-border)" : undefined,
+              }}
+              onClick={() => setLoginModalRole("seller")}
+            >
+              <Store size={14} />
+              <span>Seller / Farmer</span>
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${loginModalRole === "buyer" ? "btn-primary" : "btn-ghost"}`}
+              style={{
+                flex: 1,
+                borderRadius: 20,
+                fontSize: 12,
+                background: loginModalRole === "buyer" ? "var(--burgundy)" : undefined,
+              }}
+              onClick={() => setLoginModalRole("buyer")}
+            >
+              <ShoppingBag size={14} />
+              <span>Wholesale Buyer / Kitchen</span>
+            </button>
+          </div>
+
+          {/* Mode Switcher Tabs */}
+          <div style={{ display: "flex", padding: "4px 16px 8px 16px", gap: 6 }}>
+            <button
+              type="button"
+              className={`btn btn-sm ${loginModalMode === "login" ? "btn-primary" : "btn-ghost"}`}
+              style={{ flex: 1, borderRadius: 8, fontSize: 12 }}
+              onClick={() => {
+                setLoginModalMode("login");
+                setError("");
+              }}
+            >
+              Sign In
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${loginModalMode === "signup" ? "btn-primary" : "btn-ghost"}`}
+              style={{ flex: 1, borderRadius: 8, fontSize: 12 }}
+              onClick={() => {
+                setLoginModalMode("signup");
+                setError("");
+              }}
+            >
+              Create Account
+            </button>
+          </div>
         </div>
 
-        <div className="card-body" style={{ maxHeight: "65vh", overflowY: "auto" }}>
-          {!isRegistering ? (
-            <>
-              <div
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  marginBottom: 12,
-                }}
-              >
-                <span
-                  style={{
-                    fontSize: 11,
-                    fontWeight: 700,
-                    textTransform: "uppercase",
-                    letterSpacing: "0.06em",
-                    color: "var(--text-subtle)",
-                  }}
-                >
-                  {loginModalRole === "seller" ? "Active Suppliers / Mandis" : "Active Commercial Buyers"}
-                </span>
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  style={{ fontSize: 11, padding: "4px 10px" }}
-                  onClick={() => setIsRegistering(true)}
-                >
-                  <Plus size={13} />
-                  <span>Register New</span>
-                </button>
+        {/* Modal Body */}
+        <div className="card-body" style={{ maxHeight: "68vh", overflowY: "auto", padding: 24 }}>
+          {error && (
+            <div
+              style={{
+                padding: "10px 14px",
+                borderRadius: "var(--r-sm)",
+                background: "rgba(239, 68, 68, 0.12)",
+                border: "1px solid rgba(239, 68, 68, 0.3)",
+                color: "#b91c1c",
+                fontSize: 12.5,
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                marginBottom: 16,
+              }}
+            >
+              <AlertCircle size={16} />
+              <span>{error}</span>
+            </div>
+          )}
+
+          {/* Mode 1: Sign In Form */}
+          {loginModalMode === "login" && (
+            <form onSubmit={handleLoginSubmit} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+              <div>
+                <label className="form-label" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <Mail size={13} />
+                  <span>Email Address</span>
+                </label>
+                <input
+                  type="email"
+                  required
+                  className="input"
+                  placeholder="e.g. farmer@mandipulse.com"
+                  value={loginForm.email}
+                  onChange={(e) => setLoginForm((p) => ({ ...p, email: e.target.value }))}
+                />
               </div>
 
-              {loginModalRole === "seller" ? (
-                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                  {suppliers.map((s) => {
-                    const isSelected = sellerUser?.id === s.id;
-                    return (
-                      <div
-                        key={s.id}
-                        className="glass-card"
-                        style={{
-                          padding: "12px 14px",
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "space-between",
-                          cursor: "pointer",
-                          border: isSelected
-                            ? "1.5px solid var(--lite-green)"
-                            : "1px solid var(--border-subtle)",
-                          background: isSelected ? "var(--lite-green-dim)" : "var(--bg-card)",
-                        }}
-                        onClick={() => loginAsSeller(s)}
-                      >
-                        <div>
-                          <div style={{ fontWeight: 600, fontSize: 14, color: "var(--cream)" }}>
-                            {s.name}
-                          </div>
-                          <div
-                            style={{
-                              display: "flex",
-                              gap: 12,
-                              fontSize: 12,
-                              color: "var(--text-subtle)",
-                              marginTop: 3,
-                            }}
-                          >
-                            <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                              <MapPin size={12} /> {s.location}
-                            </span>
-                            <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                              <Phone size={12} /> {s.contact || "Verified"}
-                            </span>
-                          </div>
-                        </div>
-                        <button
-                          className={`btn btn-sm ${isSelected ? "btn-primary" : "btn-ghost"}`}
-                          style={{
-                            background: isSelected ? "var(--lite-green)" : undefined,
-                            borderColor: isSelected ? "var(--lite-green)" : undefined,
-                          }}
-                        >
-                          <UserCheck size={14} />
-                          <span>{isSelected ? "Active" : "Select"}</span>
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : (
-                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                  {buyers.map((b) => {
-                    const isSelected = buyerUser?.id === b.id;
-                    return (
-                      <div
-                        key={b.id}
-                        className="glass-card"
-                        style={{
-                          padding: "12px 14px",
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "space-between",
-                          cursor: "pointer",
-                          border: isSelected
-                            ? "1.5px solid var(--burgundy)"
-                            : "1px solid var(--border-subtle)",
-                          background: isSelected ? "var(--burgundy-dim)" : "var(--bg-card)",
-                        }}
-                        onClick={() => loginAsBuyer(b)}
-                      >
-                        <div>
-                          <div
-                            style={{
-                              display: "flex",
-                              alignItems: "center",
-                              gap: 8,
-                              fontWeight: 600,
-                              fontSize: 14,
-                              color: "var(--cream)",
-                            }}
-                          >
-                            {b.name}
-                            <span
-                              className="badge badge-muted"
-                              style={{ fontSize: 10, padding: "1px 7px" }}
-                            >
-                              {b.buyer_type}
-                            </span>
-                          </div>
-                          <div
-                            style={{
-                              display: "flex",
-                              gap: 12,
-                              fontSize: 12,
-                              color: "var(--text-subtle)",
-                              marginTop: 3,
-                            }}
-                          >
-                            <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                              <MapPin size={12} /> {b.location}
-                            </span>
-                            <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                              <Phone size={12} /> {b.contact || "Verified"}
-                            </span>
-                          </div>
-                        </div>
-                        <button
-                          className={`btn btn-sm ${isSelected ? "btn-primary" : "btn-ghost"}`}
-                          style={{
-                            background: isSelected ? "var(--burgundy)" : undefined,
-                            borderColor: isSelected ? "var(--burgundy)" : undefined,
-                          }}
-                        >
-                          <UserCheck size={14} />
-                          <span>{isSelected ? "Active" : "Select"}</span>
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </>
-          ) : (
-            /* Registration Form */
-            <form onSubmit={handleRegister} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  marginBottom: 4,
-                }}
-              >
-                <span style={{ fontSize: 13, fontWeight: 600, color: "var(--cream)" }}>
-                  {loginModalRole === "seller" ? "Register New Farmer / Mandi" : "Register New Wholesale Buyer"}
-                </span>
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  onClick={() => setIsRegistering(false)}
-                >
-                  Back to List
-                </button>
+              <div>
+                <label className="form-label" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <Lock size={13} />
+                  <span>Password</span>
+                </label>
+                <input
+                  type="password"
+                  required
+                  className="input"
+                  placeholder="••••••••"
+                  value={loginForm.password}
+                  onChange={(e) => setLoginForm((p) => ({ ...p, password: e.target.value }))}
+                />
               </div>
-
-              {loginModalRole === "seller" ? (
-                <>
-                  <div className="form-group">
-                    <label className="form-label">Farm / Producer / Mandi Name *</label>
-                    <input
-                      type="text"
-                      className="form-input"
-                      placeholder="e.g. Kisan Sahakari Farm"
-                      required
-                      value={newSupplier.name}
-                      onChange={(e) => setNewSupplier({ ...newSupplier, name: e.target.value })}
-                    />
-                  </div>
-                  <div className="form-grid">
-                    <div className="form-group">
-                      <label className="form-label">Mandi Location *</label>
-                      <input
-                        type="text"
-                        className="form-input"
-                        placeholder="e.g. Nashik, MH"
-                        required
-                        value={newSupplier.location}
-                        onChange={(e) => setNewSupplier({ ...newSupplier, location: e.target.value })}
-                      />
-                    </div>
-                    <div className="form-group">
-                      <label className="form-label">Contact / Phone *</label>
-                      <input
-                        type="text"
-                        className="form-input"
-                        placeholder="+91-98765-43210"
-                        required
-                        value={newSupplier.contact}
-                        onChange={(e) => setNewSupplier({ ...newSupplier, contact: e.target.value })}
-                      />
-                    </div>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <div className="form-group">
-                    <label className="form-label">Buyer / Business Name *</label>
-                    <input
-                      type="text"
-                      className="form-input"
-                      placeholder="e.g. Taj Hotel Central Kitchen"
-                      required
-                      value={newBuyer.name}
-                      onChange={(e) => setNewBuyer({ ...newBuyer, name: e.target.value })}
-                    />
-                  </div>
-                  <div className="form-grid">
-                    <div className="form-group">
-                      <label className="form-label">Buyer Type</label>
-                      <select
-                        className="form-select"
-                        value={newBuyer.buyer_type}
-                        onChange={(e) => setNewBuyer({ ...newBuyer, buyer_type: e.target.value })}
-                      >
-                        <option value="kitchen">Commercial Kitchen / Canteen</option>
-                        <option value="retailer">Retail Supermarket / Grocery</option>
-                        <option value="wholesaler">Bulk Wholesaler / Distributor</option>
-                      </select>
-                    </div>
-                    <div className="form-group">
-                      <label className="form-label">Delivery Location *</label>
-                      <input
-                        type="text"
-                        className="form-input"
-                        placeholder="e.g. Powai, Mumbai"
-                        required
-                        value={newBuyer.location}
-                        onChange={(e) => setNewBuyer({ ...newBuyer, location: e.target.value })}
-                      />
-                    </div>
-                  </div>
-                  <div className="form-group">
-                    <label className="form-label">Phone / WhatsApp</label>
-                    <input
-                      type="text"
-                      className="form-input"
-                      placeholder="+91-98100-12345"
-                      value={newBuyer.contact}
-                      onChange={(e) => setNewBuyer({ ...newBuyer, contact: e.target.value })}
-                    />
-                  </div>
-                </>
-              )}
 
               <button
                 type="submit"
+                disabled={loading}
                 className="btn btn-primary"
-                style={{ marginTop: 8 }}
-                disabled={submitting}
+                style={{
+                  marginTop: 6,
+                  padding: "11px 18px",
+                  fontSize: 14,
+                  background: loginModalRole === "seller" ? "var(--lite-green)" : "var(--burgundy)",
+                  borderColor: loginModalRole === "seller" ? "var(--lite-green-border)" : undefined,
+                }}
               >
-                {submitting ? "Registering..." : "Create Account & Continue"}
+                {loading ? "Authenticating..." : `Sign In as ${loginModalRole === "seller" ? "Seller" : "Buyer"}`}
+                <ArrowRight size={15} />
+              </button>
+
+              {/* 1-Click Demo Accounts Box */}
+              <div
+                style={{
+                  marginTop: 14,
+                  padding: "14px 16px",
+                  borderRadius: "var(--r-md)",
+                  background: "rgba(240, 234, 224, 0.4)",
+                  border: "1px dashed var(--border)",
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 8 }}>
+                  <Sparkles size={14} style={{ color: "var(--lite-green)" }} />
+                  <strong style={{ fontSize: 12, color: "var(--cream)" }}>One-Click Demo Testing Credentials:</strong>
+                </div>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    style={{
+                      flex: 1,
+                      fontSize: 11.5,
+                      border: "1px solid var(--lite-green-border)",
+                      background: "var(--lite-green-dim)",
+                      color: "var(--lite-green)",
+                      padding: "6px 10px",
+                    }}
+                    onClick={() => handleQuickDemo("seller")}
+                    disabled={loading}
+                  >
+                    <Store size={13} />
+                    <span>Demo Seller (Farmer Ramesh)</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    style={{
+                      flex: 1,
+                      fontSize: 11.5,
+                      border: "1px solid rgba(139, 38, 53, 0.3)",
+                      background: "var(--burgundy-dim)",
+                      color: "var(--burgundy)",
+                      padding: "6px 10px",
+                    }}
+                    onClick={() => handleQuickDemo("buyer")}
+                    disabled={loading}
+                  >
+                    <ShoppingBag size={13} />
+                    <span>Demo Buyer (Retailer Priya)</span>
+                  </button>
+                </div>
+                <p style={{ margin: "6px 0 0 0", fontSize: 11, color: "var(--text-subtle)", textAlign: "center" }}>
+                  Password: <code>Password123!</code>
+                </p>
+              </div>
+            </form>
+          )}
+
+          {/* Mode 2: Create Account Form */}
+          {loginModalMode === "signup" && (
+            <form onSubmit={handleSignupSubmit} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                <div>
+                  <label className="form-label" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <User size={13} />
+                    <span>Full Name *</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    className="input"
+                    placeholder="e.g. Ramesh Sharma"
+                    value={signupForm.name}
+                    onChange={(e) => setSignupForm((p) => ({ ...p, name: e.target.value }))}
+                  />
+                </div>
+                <div>
+                  <label className="form-label" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <Phone size={13} />
+                    <span>Phone Number</span>
+                  </label>
+                  <input
+                    type="tel"
+                    className="input"
+                    placeholder="+91-98201-XXXXX"
+                    value={signupForm.phone}
+                    onChange={(e) => setSignupForm((p) => ({ ...p, phone: e.target.value }))}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="form-label" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <Mail size={13} />
+                  <span>Email Address *</span>
+                </label>
+                <input
+                  type="email"
+                  required
+                  className="input"
+                  placeholder="ramesh@myfarm.com"
+                  value={signupForm.email}
+                  onChange={(e) => setSignupForm((p) => ({ ...p, email: e.target.value }))}
+                />
+              </div>
+
+              <div style={{ display: "grid", gridTemplateColumns: "1.2fr 1fr", gap: 10 }}>
+                <div>
+                  <label className="form-label" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <Building size={13} />
+                    <span>{loginModalRole === "seller" ? "Farm / Supplier Name" : "Business / Kitchen Name"}</span>
+                  </label>
+                  <input
+                    type="text"
+                    className="input"
+                    placeholder={loginModalRole === "seller" ? "e.g. Nashik Green Orchards" : "e.g. Fresh Catering Co."}
+                    value={signupForm.company_name}
+                    onChange={(e) => setSignupForm((p) => ({ ...p, company_name: e.target.value }))}
+                  />
+                </div>
+                <div>
+                  <label className="form-label" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <MapPin size={13} />
+                    <span>Location</span>
+                  </label>
+                  <input
+                    type="text"
+                    className="input"
+                    placeholder="e.g. Nashik, MH"
+                    value={signupForm.location}
+                    onChange={(e) => setSignupForm((p) => ({ ...p, location: e.target.value }))}
+                  />
+                </div>
+              </div>
+
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                <div>
+                  <label className="form-label" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <Lock size={13} />
+                    <span>Password *</span>
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    className="input"
+                    placeholder="Min 6 characters"
+                    value={signupForm.password}
+                    onChange={(e) => setSignupForm((p) => ({ ...p, password: e.target.value }))}
+                  />
+                </div>
+                <div>
+                  <label className="form-label" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <Lock size={13} />
+                    <span>Confirm Password *</span>
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    className="input"
+                    placeholder="Confirm password"
+                    value={signupForm.confirmPassword}
+                    onChange={(e) => setSignupForm((p) => ({ ...p, confirmPassword: e.target.value }))}
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="btn btn-primary"
+                style={{
+                  marginTop: 8,
+                  padding: "11px 18px",
+                  fontSize: 14,
+                  background: loginModalRole === "seller" ? "var(--lite-green)" : "var(--burgundy)",
+                  borderColor: loginModalRole === "seller" ? "var(--lite-green-border)" : undefined,
+                }}
+              >
+                {loading ? "Registering Account..." : `Complete ${loginModalRole === "seller" ? "Farmer" : "Buyer"} Registration`}
+                <CheckCircle2 size={16} />
               </button>
             </form>
           )}

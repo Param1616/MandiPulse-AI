@@ -1,0 +1,6 @@
+fastapi
+uvicorn
+sqlmodel
+requests
+pydantic
+python-multipart
