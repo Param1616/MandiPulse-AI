@@ -1,0 +1,180 @@
+{
+  "name": "MandiPulse — Intelligent Bidding Agent",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## MandiPulse — Intelligent Bidding Agent (Agent 3)\n\nTriggered when a buyer submits a bid. Evaluates offered price against seller minimum price floors, checks inventory availability, and automatically recommends acceptance or counteroffers.",
+        "height": 260,
+        "width": 640
+      },
+      "id": "bidding-note",
+      "name": "Sticky Note - Intelligent Bidding",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [260, 180]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "mandipulse-bid",
+        "options": {}
+      },
+      "id": "webhook-bid",
+      "name": "Webhook - New Bid Submitted",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [260, 480],
+      "webhookId": "mandipulse-bid-webhook-003"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gpt-4o-mini"
+        },
+        "options": {
+          "temperature": 0.1
+        }
+      },
+      "id": "bidding-openai-chat-model",
+      "name": "OpenAI Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.2,
+      "position": [680, 680]
+    },
+    {
+      "parameters": {
+        "url": "=http://localhost:8000/inventory/{{ $fromAI('listing_id', 'ID of the produce listing') }}",
+        "toolDescription": "Reads the surplus produce listing details including asking_price, min_acceptable_price, and usable_until freshness deadline."
+      },
+      "id": "tool-get-listing",
+      "name": "Tool - get_listing_details",
+      "type": "@n8n/n8n-nodes-langchain.toolHttpRequest",
+      "typeVersion": 1.1,
+      "position": [560, 920]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://localhost:8000/bids/{{ $fromAI('bid_id', 'ID of the bid to accept') }}/accept",
+        "toolDescription": "Accepts an authorized buyer bid that meets or exceeds the seller floor price. Reserves stock and creates order."
+      },
+      "id": "tool-accept-bid",
+      "name": "Tool - accept_bid",
+      "type": "@n8n/n8n-nodes-langchain.toolHttpRequest",
+      "typeVersion": 1.1,
+      "position": [760, 920]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://localhost:8000/bids/{{ $fromAI('bid_id', 'ID of the bid') }}/counter",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"counter_price_per_kg\": {{ $fromAI('counter_price', 'suggested counter price per kg') }},\n  \"counter_notes\": \"{{ $fromAI('notes', 'explanation of counteroffer') }}\"\n}",
+        "toolDescription": "Submits an automated counteroffer to the buyer within seller authorized floor limits."
+      },
+      "id": "tool-counter-bid",
+      "name": "Tool - counter_bid",
+      "type": "@n8n/n8n-nodes-langchain.toolHttpRequest",
+      "typeVersion": 1.1,
+      "position": [960, 920]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:8000/api/agents/events",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"event_type\": \"bid_evaluated\",\n  \"agent\": \"intelligent_bidding_agent\",\n  \"summary\": \"{{ $fromAI('summary', 'One line summary of bid decision') }}\",\n  \"reason\": \"{{ $fromAI('reason', 'Detailed explanation of pricing reasoning') }}\",\n  \"entity_type\": \"bid\",\n  \"entity_id\": {{ $fromAI('bid_id', 'ID of the bid') }}\n}",
+        "toolDescription": "Records the AI agent reasoning and audit trail into the MandiPulse event log."
+      },
+      "id": "tool-bidding-log",
+      "name": "Tool - record_agent_event",
+      "type": "@n8n/n8n-nodes-langchain.toolHttpRequest",
+      "typeVersion": 1.1,
+      "position": [1160, 920]
+    },
+    {
+      "parameters": {
+        "options": {
+          "systemMessage": "You are the MandiPulse Intelligent Bidding Agent (Agent 3).\nYour objective is to evaluate incoming buyer bids for perishable surplus produce.\n\nRULES:\n1. Check listing asking price and seller min_acceptable_price.\n2. NEVER accept an offer below min_acceptable_price. If below floor, formulate a counteroffer at the compromise price.\n3. If offer >= min_acceptable_price and auto_accept is enabled on listing, call accept_bid.\n4. Log your decision and reasoning with record_agent_event."
+        }
+      },
+      "id": "bidding-ai-agent",
+      "name": "AI Agent - Bidding & Negotiation",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.6,
+      "position": [680, 480]
+    }
+  ],
+  "connections": {
+    "Webhook - New Bid Submitted": {
+      "main": [
+        [
+          {
+            "node": "AI Agent - Bidding & Negotiation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent - Bidding & Negotiation",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tool - get_listing_details": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent - Bidding & Negotiation",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tool - accept_bid": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent - Bidding & Negotiation",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tool - counter_bid": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent - Bidding & Negotiation",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tool - record_agent_event": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent - Bidding & Negotiation",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}
