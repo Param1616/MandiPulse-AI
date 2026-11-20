@@ -7,11 +7,13 @@ interactive & automated bidding, multi-agent coordination, and n8n workflow inte
 from __future__ import annotations
 
 import os
+import logging
 from datetime import datetime, timezone, timedelta
 from typing import List, Optional, Any, Dict
 
 import requests
-from fastapi import FastAPI, HTTPException, Depends, status, BackgroundTasks, Query
+from fastapi import FastAPI, HTTPException, Depends, status, BackgroundTasks, Query, Request
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
@@ -42,6 +44,38 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+def _normalize_datetimes(data: dict) -> dict:
+    """Ensure all datetime values have UTC timezone info to satisfy SQLModel SQLite requirements."""
+    for k, v in list(data.items()):
+        if isinstance(v, datetime) and v.tzinfo is None:
+            data[k] = v.replace(tzinfo=timezone.utc)
+    return data
+
+
+def _ensure_utc(dt: Optional[datetime]) -> Optional[datetime]:
+    """Ensure a datetime object has UTC timezone info."""
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    """Ensure even unhandled 500 errors include CORS headers and readable JSON details."""
+    logging.error(f"Global exception on {request.method} {request.url.path}: {exc}", exc_info=True)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": f"Internal Server Error: {str(exc)}"},
+        headers={
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Methods": "*",
+            "Access-Control-Allow-Headers": "*",
+        }
+    )
 
 
 @app.on_event("startup")
@@ -389,11 +423,11 @@ def place_bid(
         offered_price_per_kg=body.offered_price_per_kg,
         total_offer_value=total_value,
         delivery_preference=body.delivery_preference,
-        desired_delivery_date=body.desired_delivery_date,
+        desired_delivery_date=_ensure_utc(body.desired_delivery_date),
         delivery_location=body.delivery_location or buyer.location,
         max_budget=body.max_budget,
         status="pending",
-        expires_at=batch.usable_until,
+        expires_at=_ensure_utc(batch.usable_until),
     )
 
     try:
@@ -611,13 +645,15 @@ def list_inventory(
 def create_inventory(body: InventoryCreate, background_tasks: BackgroundTasks, db: Session = Depends(get_session)):
     _get_or_404(db, models.Supplier, body.supplier_id, "Supplier")
     
-    # If min_acceptable_price not provided, default to 80% of asking price
-    data = body.dict()
+    # Normalize datetimes to ensure SQLite UTC compatibility
+    data = _normalize_datetimes(body.dict())
     if not data.get("min_acceptable_price"):
         data["min_acceptable_price"] = round(data["asking_price"] * 0.8, 2)
     if not data.get("pickup_location"):
         supplier = db.get(models.Supplier, body.supplier_id)
         data["pickup_location"] = supplier.location if supplier else "Mandi Hub"
+    if not data.get("category"):
+        data["category"] = "Vegetables"
 
     obj = models.InventoryBatch(**data)
     obj.status = "available"
@@ -675,7 +711,7 @@ def get_inventory(batch_id: int, db: Session = Depends(get_session)):
 def update_inventory_batch(batch_id: int, body: InventoryUpdate, db: Session = Depends(get_session)):
     """Seller edits produce listing parameters."""
     batch = _get_or_404(db, models.InventoryBatch, batch_id, "Batch")
-    update_data = body.dict(exclude_unset=True)
+    update_data = _normalize_datetimes(body.dict(exclude_unset=True))
     for field, val in update_data.items():
         setattr(batch, field, val)
     db.add(batch)
@@ -859,7 +895,8 @@ def list_demands(db: Session = Depends(get_session)):
 @app.post("/demands/", response_model=models.DemandRequest, status_code=status.HTTP_201_CREATED)
 def create_demand(body: DemandCreate, background_tasks: BackgroundTasks, db: Session = Depends(get_session)):
     _get_or_404(db, models.Buyer, body.buyer_id, "Buyer")
-    obj = models.DemandRequest(**body.dict())
+    data = _normalize_datetimes(body.dict())
+    obj = models.DemandRequest(**data)
     db.add(obj)
     db.commit()
     db.refresh(obj)
@@ -898,7 +935,8 @@ def list_vehicles(db: Session = Depends(get_session)):
 
 @app.post("/vehicles/", response_model=models.Vehicle, status_code=status.HTTP_201_CREATED)
 def create_vehicle(body: VehicleCreate, db: Session = Depends(get_session)):
-    obj = models.Vehicle(**body.dict())
+    data = _normalize_datetimes(body.dict())
+    obj = models.Vehicle(**data)
     db.add(obj)
     db.commit()
     db.refresh(obj)

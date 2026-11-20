@@ -292,6 +292,33 @@ def main():
         test_scenario_d(db, seller_supplier_id, buyer_user, buyer_id)
         test_scenario_e(db, seller_supplier_id, buyer_user, buyer_id)
         test_scenario_f(db, seller_supplier_id, buyer_user, buyer_id)
+        test_naive_datetime_inventory_creation(db, seller_supplier_id)
+
+
+def test_naive_datetime_inventory_creation(db, seller_supplier_id):
+    print("\n--- Running Test: Naive Datetime & HTML Form Input Batch Creation ---")
+    naive_usable_until = datetime(2026, 12, 1, 14, 30, 0)
+    assert naive_usable_until.tzinfo is None, "Test precondition: datetime must be naive"
+
+    batch = create_inventory(
+        InventoryCreate(
+            supplier_id=seller_supplier_id,
+            produce_type="HTML Form Input Spinach",
+            category="Vegetables",
+            quantity_available=150.0,
+            quality_grade="A",
+            asking_price=30.0,
+            usable_until=naive_usable_until,
+            min_sale_quantity=5.0,
+        ),
+        background_tasks=DummyBgTasks(),
+        db=db
+    )
+
+    assert batch.id is not None
+    assert batch.usable_until.tzinfo is not None
+    assert batch.usable_until.tzinfo == timezone.utc
+    print(f"  ✓ Batch #{batch.id} created successfully with naive datetime input! Converted to UTC: {batch.usable_until.isoformat()}")
 
     print("\n============================================================")
     print("🏆 ALL PHASE 5 BIDDING SCENARIOS (A-F) PASSED 100%!")

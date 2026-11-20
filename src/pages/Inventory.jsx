@@ -33,9 +33,16 @@ export default function Inventory() {
   const [showModal, setShowModal]   = useState(false);
   const [filter, setFilter]         = useState("");
   const [form, setForm] = useState({
-    supplier_id: "", produce_type: "", quantity_available: "",
-    quality_grade: "A", asking_price: "", usable_until: "",
+    supplier_id: "",
+    produce_type: "",
+    category: "Vegetables",
+    quantity_available: "",
+    quality_grade: "A",
+    asking_price: "",
+    min_acceptable_price: "",
+    usable_until: "",
     min_sale_quantity: "10",
+    pickup_location: "",
   });
 
   const load = useCallback(async () => {
@@ -55,16 +62,47 @@ export default function Inventory() {
   const handleCreate = async (e) => {
     e.preventDefault();
     try {
+      let usableUntil = form.usable_until;
+      if (usableUntil) {
+        const d = new Date(usableUntil);
+        if (!isNaN(d.getTime())) {
+          usableUntil = d.toISOString();
+        }
+      } else {
+        usableUntil = new Date(Date.now() + 48 * 3600 * 1000).toISOString();
+      }
+
+      const askingPrice = Number(form.asking_price);
+      const minAcceptablePrice = form.min_acceptable_price
+        ? Number(form.min_acceptable_price)
+        : Math.round(askingPrice * 0.8 * 100) / 100;
+
       await api.createInventory({
-        ...form,
         supplier_id: Number(form.supplier_id),
+        produce_type: form.produce_type,
+        category: form.category || "Vegetables",
         quantity_available: Number(form.quantity_available),
-        asking_price: Number(form.asking_price),
-        min_sale_quantity: Number(form.min_sale_quantity),
+        quality_grade: form.quality_grade,
+        asking_price: askingPrice,
+        min_acceptable_price: minAcceptablePrice,
+        min_sale_quantity: Number(form.min_sale_quantity) || 10,
+        usable_until: usableUntil,
+        pickup_location: form.pickup_location || undefined,
       });
-      toast("Inventory batch added!", "success");
+      toast("Inventory batch added successfully!", "success");
       setShowModal(false);
-      setForm({ supplier_id: "", produce_type: "", quantity_available: "", quality_grade: "A", asking_price: "", usable_until: "", min_sale_quantity: "10" });
+      setForm({
+        supplier_id: "",
+        produce_type: "",
+        category: "Vegetables",
+        quantity_available: "",
+        quality_grade: "A",
+        asking_price: "",
+        min_acceptable_price: "",
+        usable_until: "",
+        min_sale_quantity: "10",
+        pickup_location: "",
+      });
       load();
     } catch (e) {
       toast(e.message, "error");
@@ -190,6 +228,16 @@ export default function Inventory() {
                       value={form.produce_type} onChange={(e) => setForm({ ...form, produce_type: e.target.value })} />
                   </div>
                   <div className="form-group">
+                    <label>Category</label>
+                    <select className="input-field" value={form.category}
+                      onChange={(e) => setForm({ ...form, category: e.target.value })}>
+                      <option value="Vegetables">Vegetables</option>
+                      <option value="Fruits">Fruits</option>
+                      <option value="Grains">Grains</option>
+                      <option value="Herbs">Herbs</option>
+                    </select>
+                  </div>
+                  <div className="form-group">
                     <label>Available Quantity (kg)</label>
                     <input className="input-field" type="number" required min="1"
                       value={form.quantity_available} onChange={(e) => setForm({ ...form, quantity_available: e.target.value })} />
@@ -209,12 +257,22 @@ export default function Inventory() {
                       value={form.asking_price} onChange={(e) => setForm({ ...form, asking_price: e.target.value })} />
                   </div>
                   <div className="form-group">
+                    <label>Floor Price (Min Acceptable ₹/kg)</label>
+                    <input className="input-field" type="number" min="1" placeholder="Optional (defaults to 80%)"
+                      value={form.min_acceptable_price} onChange={(e) => setForm({ ...form, min_acceptable_price: e.target.value })} />
+                  </div>
+                  <div className="form-group">
                     <label>Min. Sale Quantity (kg)</label>
                     <input className="input-field" type="number" required min="1"
                       value={form.min_sale_quantity} onChange={(e) => setForm({ ...form, min_sale_quantity: e.target.value })} />
                   </div>
+                  <div className="form-group">
+                    <label>Pickup Location</label>
+                    <input className="input-field" placeholder="e.g. Nashik APMC Mandi"
+                      value={form.pickup_location} onChange={(e) => setForm({ ...form, pickup_location: e.target.value })} />
+                  </div>
                   <div className="form-group form-full">
-                    <label>Usable Until (simulation label)</label>
+                    <label>Freshness Deadline / Usable Until</label>
                     <input className="input-field" type="datetime-local" required
                       value={form.usable_until} onChange={(e) => setForm({ ...form, usable_until: e.target.value })} />
                   </div>

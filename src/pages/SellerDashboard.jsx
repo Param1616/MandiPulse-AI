@@ -147,7 +147,7 @@ export default function SellerDashboard() {
       const usableUntil = new Date(Date.now() + hours * 3600 * 1000).toISOString();
 
       await api.createInventory({
-        supplier_id: sellerUser.id,
+        supplier_id: sellerUser.supplier_id || sellerUser.id,
         produce_type: form.produce_type,
         category: form.category,
         quantity_available: Number(form.quantity_available),
