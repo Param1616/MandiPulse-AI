@@ -13,6 +13,26 @@ def _now() -> datetime:
 
 
 # ---------------------------------------------------------------------------
+# User Authentication & RBAC
+# ---------------------------------------------------------------------------
+class User(SQLModel, table=True):
+    __tablename__ = "users"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    name: str = Field(index=True)
+    email: str = Field(unique=True, index=True)
+    hashed_password: str
+    role: str = Field(index=True)  # seller | buyer | admin
+    phone: Optional[str] = None
+    company_name: Optional[str] = None
+    location: str = Field(default="Mumbai, MH")
+    is_active: bool = Field(default=True)
+    supplier_id: Optional[int] = Field(default=None, foreign_key="suppliers.id")
+    buyer_id: Optional[int] = Field(default=None, foreign_key="buyers.id")
+    created_at: datetime = Field(default_factory=_now)
+
+
+# ---------------------------------------------------------------------------
 # Supplier
 # ---------------------------------------------------------------------------
 class Supplier(SQLModel, table=True):
@@ -46,7 +66,7 @@ class Buyer(SQLModel, table=True):
 
 
 # ---------------------------------------------------------------------------
-# Inventory Batch
+# Inventory Batch (Produce Listing)
 # ---------------------------------------------------------------------------
 class InventoryBatch(SQLModel, table=True):
     __tablename__ = "inventory_batches"
@@ -54,15 +74,24 @@ class InventoryBatch(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     supplier_id: int = Field(foreign_key="suppliers.id", index=True)
     produce_type: str = Field(index=True)
+    category: str = Field(default="Vegetables", index=True)  # Vegetables | Fruits | Grains | Herbs
     quantity_available: float          # kg
-    quantity_reserved: float = Field(default=0.0)   # kg reserved for open orders
+    quantity_reserved: float = Field(default=0.0)   # kg reserved for open orders / accepted bids
     unit: str = Field(default="kg")
     quality_grade: str                 # A | B | C
-    asking_price: float                # INR per kg
+    asking_price: float                # INR per kg (listing price)
+    min_acceptable_price: float = Field(default=0.0)  # INR per kg (seller's hard minimum price)
+    auto_accept_bids: bool = Field(default=False)     # Whether automated bidding can accept offers >= min_acceptable_price
+    auto_counter_bids: bool = Field(default=False)    # Whether automated bidding can counter low offers
+    counter_price_threshold: Optional[float] = Field(default=None)
     listed_at: datetime = Field(default_factory=_now)
+    harvest_date: Optional[datetime] = None
     usable_until: datetime             # freshness deadline (simulation label)
     min_sale_quantity: float = Field(default=10.0)
-    status: str = Field(default="available")  # available | reserved | sold | expired | removed
+    pickup_location: Optional[str] = None
+    image_url: Optional[str] = None
+    description: Optional[str] = None
+    status: str = Field(default="available")  # available | reserved | sold | expired | paused | closed | removed
     safety_review: str = Field(default="approved")  # pending | approved | rejected
 
 
@@ -105,6 +134,50 @@ class Vehicle(SQLModel, table=True):
 
 
 # ---------------------------------------------------------------------------
+# Interactive & Automated Bidding
+# ---------------------------------------------------------------------------
+class Bid(SQLModel, table=True):
+    __tablename__ = "bids"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    listing_id: int = Field(foreign_key="inventory_batches.id", index=True)
+    buyer_id: int = Field(foreign_key="buyers.id", index=True)
+    buyer_user_id: Optional[int] = Field(default=None, foreign_key="users.id")
+    requested_quantity: float          # kg
+    offered_price_per_kg: float        # INR per kg
+    total_offer_value: float           # offered_price_per_kg * requested_quantity
+    delivery_preference: str = Field(default="delivery")  # delivery | pickup
+    desired_delivery_date: Optional[datetime] = None
+    delivery_location: Optional[str] = None
+    max_budget: Optional[float] = None
+    # State machine: pending | under_review | countered | accepted | rejected | withdrawn | expired
+    status: str = Field(default="pending", index=True)
+    counter_price_per_kg: Optional[float] = None
+    counter_quantity: Optional[float] = None
+    counter_notes: Optional[str] = None
+    rejection_reason: Optional[str] = None
+    ai_recommendation: Optional[str] = None  # accept | counter | reject
+    ai_reasoning: Optional[str] = None
+    ai_confidence: Optional[float] = Field(default=0.92)
+    order_id: Optional[int] = Field(default=None, foreign_key="orders.id")
+    created_at: datetime = Field(default_factory=_now)
+    updated_at: datetime = Field(default_factory=_now)
+    expires_at: Optional[datetime] = None
+
+
+class BidAuditLog(SQLModel, table=True):
+    __tablename__ = "bid_audit_logs"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    bid_id: int = Field(foreign_key="bids.id", index=True)
+    action: str                        # placed | evaluated | countered | accepted | rejected | withdrawn | expired
+    actor_role: str                    # buyer | seller | ai_agent | system
+    actor_name: Optional[str] = None
+    details: str                       # human-readable explanation
+    created_at: datetime = Field(default_factory=_now)
+
+
+# ---------------------------------------------------------------------------
 # Match Proposal (persisted so audit trail is available)
 # ---------------------------------------------------------------------------
 class MatchProposal(SQLModel, table=True):
@@ -132,6 +205,7 @@ class Order(SQLModel, table=True):
 
     id: Optional[int] = Field(default=None, primary_key=True)
     proposal_id: Optional[int] = Field(default=None, foreign_key="match_proposals.id")
+    bid_id: Optional[int] = Field(default=None, foreign_key="bids.id")
     buyer_id: int = Field(foreign_key="buyers.id", index=True)
     supplier_id: int = Field(foreign_key="suppliers.id", index=True)
     batch_id: int = Field(foreign_key="inventory_batches.id", index=True)
@@ -142,7 +216,7 @@ class Order(SQLModel, table=True):
     transport_cost: float = Field(default=0.0)
     platform_fee: float = Field(default=0.0)
     supplier_proceeds: float = Field(default=0.0)
-    # State machine: proposed→confirmed→pickup_scheduled→picked_up→in_transit→delivered
+    # State machine: proposed→confirmed→pickup_scheduled→picked_up→in_transit→delivered (or cancelled)
     status: str = Field(default="proposed")
     confirmed_at: Optional[datetime] = None
     demand_id: Optional[int] = Field(default=None, foreign_key="demand_requests.id")
@@ -151,6 +225,27 @@ class Order(SQLModel, table=True):
     estimated_arrival: Optional[datetime] = None
     delivered_quantity: Optional[float] = None
     rejection_reason: Optional[str] = None
+    invoice_number: Optional[str] = None
+    feedback_rating: Optional[int] = None   # 1 to 5
+    feedback_comment: Optional[str] = None
+    created_at: datetime = Field(default_factory=_now)
+
+
+# ---------------------------------------------------------------------------
+# In-App Notifications
+# ---------------------------------------------------------------------------
+class Notification(SQLModel, table=True):
+    __tablename__ = "notifications"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(index=True)
+    role: str = Field(index=True)      # buyer | seller | all
+    title: str
+    message: str
+    type: str = Field(default="info")  # bid_received | bid_accepted | bid_countered | bid_rejected | order_update | surplus_alert | info
+    link: Optional[str] = None
+    is_read: bool = Field(default=False)
+    created_at: datetime = Field(default_factory=_now)
 
 
 # ---------------------------------------------------------------------------
@@ -160,10 +255,10 @@ class AgentEvent(SQLModel, table=True):
     __tablename__ = "agent_events"
 
     id: Optional[int] = Field(default=None, primary_key=True)
-    event_type: str = Field(index=True)   # surplus_detected | match_found | order_created | replanned | ...
+    event_type: str = Field(index=True)   # surplus_detected | match_found | bid_evaluated | order_created | replanned | ...
     entity_id: Optional[int] = None       # ID of the primary entity involved
-    entity_type: Optional[str] = None     # batch | order | vehicle | demand
-    agent: str                            # coordinator | inventory | matching | logistics | recovery | rules
+    entity_type: Optional[str] = None     # batch | bid | order | vehicle | demand
+    agent: str                            # coordinator | inventory | matching | bidding | logistics | recovery | rules
     summary: str                          # human-readable one-liner
     reason: Optional[str] = None
     previous_state: Optional[str] = None
@@ -179,8 +274,8 @@ class WorkflowRun(SQLModel, table=True):
 
     id: Optional[int] = Field(default=None, primary_key=True)
     workflow_id: str = Field(index=True, unique=True)
-    trigger_event: str = Field(index=True)  # new_stock | new_demand | vehicle_unavailable | ...
-    entity_type: Optional[str] = None       # batch | demand | vehicle | order | proposal
+    trigger_event: str = Field(index=True)  # new_stock | new_demand | new_bid | vehicle_unavailable | ...
+    entity_type: Optional[str] = None       # batch | demand | vehicle | order | proposal | bid
     entity_id: Optional[int] = None
     status: str = Field(default="running", index=True)
     # running | awaiting_approval | completed | failed | needs_review
@@ -210,7 +305,7 @@ class WorkflowStep(SQLModel, table=True):
     workflow_id: str = Field(index=True)
     step_number: int
     stage: str        # EVENT | DISCOVERY | TOOLS | RULES | PLAN | APPROVAL | EXECUTION | RESULT
-    agent: str        # coordinator | inventory | matching | logistics | rules | recovery
+    agent: str        # coordinator | inventory | matching | bidding | logistics | rules | recovery
     tool: Optional[str] = None
     status: str = Field(default="ok")  # ok | warning | rejected | failed | info
     summary: str
