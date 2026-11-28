@@ -17,7 +17,7 @@ import {
   AlertCircle,
 } from "lucide-react";
 
-export default function LoginModal() {
+export default function LoginModal({ onLoginSuccess }) {
   const {
     showLoginModal,
     closeLogin,
@@ -65,6 +65,7 @@ export default function LoginModal() {
     try {
       const res = await login(loginForm.email, loginForm.password);
       toast(`Welcome back, ${res.user.name}!`, "success");
+      if (onLoginSuccess) onLoginSuccess(res.user.role);
     } catch (err) {
       setError(err.message || "Invalid credentials. Please verify your email and password.");
     } finally {
@@ -103,6 +104,7 @@ export default function LoginModal() {
         password: signupForm.password,
       });
       toast(`Account created! Logged in as ${res.user.name} (${res.user.role.toUpperCase()})`, "success");
+      if (onLoginSuccess) onLoginSuccess(res.user.role);
     } catch (err) {
       setError(err.message || "Registration failed. Email may already be in use.");
     } finally {
@@ -116,6 +118,7 @@ export default function LoginModal() {
     try {
       await loginDemoAccount(targetRole);
       toast(`Logged in as Demo ${targetRole === "seller" ? "Farmer (Ramesh Sharma)" : "Buyer (Priya Patel)"}`, "success");
+      if (onLoginSuccess) onLoginSuccess(targetRole);
     } catch (err) {
       setError(err.message || "Failed to log in with demo account.");
     } finally {

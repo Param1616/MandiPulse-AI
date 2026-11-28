@@ -41,7 +41,7 @@ function freshnessBadge(h) {
   return { cls: "badge-lite-green", label: `Fresh: ${(h / 24).toFixed(1)}d left` };
 }
 
-export default function BuyerDashboard() {
+export default function BuyerDashboard({ onNavigate }) {
   const { buyerUser, openLogin, user } = useAuth();
   const toast = useToast();
 
@@ -97,9 +97,10 @@ export default function BuyerDashboard() {
   const loadData = useCallback(async (isSilent = false) => {
     if (!buyerUser) return;
     try {
+      const buyerId = buyerUser.buyer_id || buyerUser.id;
       const [allDemands, myBidsData, allOrders, allSuppliers, allSurplus] = await Promise.all([
         api.demands(),
-        api.buyerMyBids(buyerUser.id),
+        api.buyerMyBids(buyerId),
         api.orders(),
         api.suppliers(),
         api.inventory(),
@@ -111,8 +112,8 @@ export default function BuyerDashboard() {
       });
       setSuppliersMap(sMap);
 
-      const myDemandsList = allDemands.filter((d) => d.buyer_id === buyerUser.id);
-      const myOrdersList = allOrders.filter((o) => o.buyer_id === buyerUser.id);
+      const myDemandsList = allDemands.filter((d) => d.buyer_id === buyerId);
+      const myOrdersList = allOrders.filter((o) => o.buyer_id === buyerId);
       const openLots = allSurplus.filter((s) => s.status === "available" && s.quantity_available > 0);
 
       // Alert buyer if a new surplus lot was posted in real time
@@ -185,7 +186,7 @@ export default function BuyerDashboard() {
     try {
       const res = await api.createBid({
         listing_id: bidModalLot.id,
-        buyer_id: buyerUser.id,
+        buyer_id: buyerUser.buyer_id || buyerUser.id,
         requested_quantity: qty,
         offered_price_per_kg: price,
         delivery_preference: bidForm.delivery_preference,
@@ -223,7 +224,7 @@ export default function BuyerDashboard() {
     setActionLoading("instant-buy-" + instantBuyLot.id);
     try {
       const order = await api.instantBuy(instantBuyLot.id, {
-        buyer_id: buyerUser.id,
+        buyer_id: buyerUser.buyer_id || buyerUser.id,
         quantity: qty,
         delivery_location: buyerUser.location,
       });
@@ -273,7 +274,7 @@ export default function BuyerDashboard() {
       const deadline = new Date(Date.now() + hours * 3600 * 1000).toISOString();
 
       await api.createDemand({
-        buyer_id: buyerUser.id,
+        buyer_id: buyerUser.buyer_id || buyerUser.id,
         produce_type: demandForm.produce_type,
         quantity_required: Number(demandForm.quantity_required),
         maximum_price: Number(demandForm.maximum_price),
@@ -371,21 +372,38 @@ export default function BuyerDashboard() {
 
   if (!buyerUser) {
     return (
-      <div className="glass-card" style={{ padding: 48, textAlign: "center", maxWidth: 520, margin: "40px auto" }}>
+      <div className="glass-card" style={{ padding: 48, textAlign: "center", maxWidth: 540, margin: "40px auto" }}>
         <ShoppingBag size={48} style={{ color: "var(--burgundy)", margin: "0 auto 16px auto" }} />
         <h2 style={{ fontFamily: "var(--font-display)", fontSize: 24, marginBottom: 8, color: "var(--cream)" }}>
           Commercial Buyer Portal
         </h2>
         <p style={{ color: "var(--text-secondary)", fontSize: 14, marginBottom: 24 }}>
-          Please sign in or select your buyer account to browse the farm surplus marketplace, submit bids, and track cold-chain deliveries.
+          {user && user.role === "seller" ? (
+            <>
+              You are currently signed in as <strong>{user.name}</strong> (Farmer/Seller). To browse produce, submit bids, and track orders as a buyer, please switch to a buyer account or navigate back to the Farmer Portal.
+            </>
+          ) : (
+            <>
+              Please sign in or register your wholesale buyer/kitchen account to browse the farm surplus marketplace, submit bids, and track cold-chain deliveries.
+            </>
+          )}
         </p>
-        <div style={{ display: "flex", gap: 12, justifyContent: "center" }}>
+        <div style={{ display: "flex", gap: 12, justifyContent: "center", flexWrap: "wrap" }}>
           <button className="btn btn-primary" style={{ background: "var(--burgundy)" }} onClick={() => openLogin("login", "buyer")}>
-            Sign In as Buyer
+            {user && user.role === "seller" ? "Switch to Buyer Account" : "Sign In as Buyer"}
           </button>
           <button className="btn btn-ghost" onClick={() => openLogin("signup", "buyer")}>
             Register Commercial Kitchen
           </button>
+          {user && user.role === "seller" && onNavigate && (
+            <button
+              className="btn btn-ghost"
+              style={{ border: "1px solid var(--lite-green-border)", color: "var(--lite-green)" }}
+              onClick={() => onNavigate("seller")}
+            >
+              Go to Farmer Portal
+            </button>
+          )}
         </div>
       </div>
     );

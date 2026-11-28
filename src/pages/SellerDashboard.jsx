@@ -43,7 +43,7 @@ function freshnessBadge(h) {
   return { cls: "badge-lite-green", label: `Fresh: ${(h / 24).toFixed(1)}d left` };
 }
 
-export default function SellerDashboard() {
+export default function SellerDashboard({ onNavigate }) {
   const { sellerUser, openLogin, user } = useAuth();
   const toast = useToast();
 
@@ -88,12 +88,13 @@ export default function SellerDashboard() {
   const loadData = useCallback(async (isSilent = false) => {
     if (!sellerUser) return;
     try {
+      const supplierId = sellerUser.supplier_id || sellerUser.id;
       const [allBatches, myBids, allOrders, allBuyers, insights] = await Promise.all([
         api.inventory(),
-        api.sellerIncomingBids(sellerUser.id),
+        api.sellerIncomingBids(supplierId),
         api.orders(),
         api.buyers(),
-        api.sellerInsights(sellerUser.id).catch(() => ({ spoilage_risks: [], buyer_matches: [] })),
+        api.sellerInsights(supplierId).catch(() => ({ spoilage_risks: [], buyer_matches: [] })),
       ]);
 
       const bMap = {};
@@ -103,8 +104,8 @@ export default function SellerDashboard() {
       setBuyersMap(bMap);
 
       // Filter for this seller
-      const myBatches = allBatches.filter((b) => b.supplier_id === sellerUser.id);
-      const myOrders = allOrders.filter((o) => o.supplier_id === sellerUser.id);
+      const myBatches = allBatches.filter((b) => b.supplier_id === supplierId);
+      const myOrders = allOrders.filter((o) => o.supplier_id === supplierId);
 
       // Notify seller when a new bid arrives in real time
       if (prevBidsCountRef.current !== null && myBids.length > prevBidsCountRef.current) {
@@ -326,21 +327,38 @@ export default function SellerDashboard() {
 
   if (!sellerUser) {
     return (
-      <div className="glass-card" style={{ padding: 48, textAlign: "center", maxWidth: 520, margin: "40px auto" }}>
+      <div className="glass-card" style={{ padding: 48, textAlign: "center", maxWidth: 540, margin: "40px auto" }}>
         <Store size={48} style={{ color: "var(--lite-green)", margin: "0 auto 16px auto" }} />
         <h2 style={{ fontFamily: "var(--font-display)", fontSize: 24, marginBottom: 8, color: "var(--cream)" }}>
           Farmer & Supplier Portal
         </h2>
         <p style={{ color: "var(--text-secondary)", fontSize: 14, marginBottom: 24 }}>
-          Please sign in or select your farm/supplier account to manage surplus produce listings, configure price floors, and review incoming bids.
+          {user && user.role === "buyer" ? (
+            <>
+              You are currently signed in as <strong>{user.name}</strong> (Commercial Buyer). To list farm surplus and manage bids, please switch to a seller account or navigate back to the Buyer Portal.
+            </>
+          ) : (
+            <>
+              Please sign in or register your farm/supplier account to list surplus harvest, configure automated price floors, and review live buyer bids.
+            </>
+          )}
         </p>
-        <div style={{ display: "flex", gap: 12, justifyContent: "center" }}>
+        <div style={{ display: "flex", gap: 12, justifyContent: "center", flexWrap: "wrap" }}>
           <button className="btn btn-primary" onClick={() => openLogin("login", "seller")}>
-            Sign In as Seller
+            {user && user.role === "buyer" ? "Switch to Seller Account" : "Sign In as Seller"}
           </button>
           <button className="btn btn-ghost" onClick={() => openLogin("signup", "seller")}>
             Register Farm Profile
           </button>
+          {user && user.role === "buyer" && onNavigate && (
+            <button
+              className="btn btn-ghost"
+              style={{ border: "1px solid var(--burgundy)", color: "var(--burgundy)" }}
+              onClick={() => onNavigate("buyer")}
+            >
+              Go to Buyer Portal
+            </button>
+          )}
         </div>
       </div>
     );

@@ -38,10 +38,9 @@ VEHICLES = [
     {"vehicle_type": "Mini Van", "capacity_kg": 600, "current_location": "Thane, MH", "lat": 19.2183, "lng": 72.9781, "cost_per_km": 6.5},
 ]
 
-now = datetime.now(timezone.utc)
-
-
-def _batches(supplier_ids):
+def _batches(supplier_ids, now=None):
+    if now is None:
+        now = datetime.now(timezone.utc)
     return [
         # Tomatoes – high urgency (expires in 24 h)
         dict(
@@ -272,7 +271,7 @@ def seed():
 
         # ----- 5. Inventory Batches -----
         batch_objs = []
-        for batch_data in _batches(s_ids):
+        for batch_data in _batches(s_ids, now):
             b_obj = InventoryBatch(**batch_data)
             db.add(b_obj)
             batch_objs.append(b_obj)

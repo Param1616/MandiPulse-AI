@@ -75,6 +75,7 @@ function AppContent() {
     openLogin,
     logout,
     notifications,
+    refreshAppData,
   } = useAuth();
   const toast = useToast();
 
@@ -115,20 +116,30 @@ function AppContent() {
   let activeRoleBg = "rgba(0,0,0,0.05)";
 
   if (page === "seller" || (page !== "buyer" && role === "seller")) {
-    activeEntityLabel = sellerUser ? `🌾 ${sellerUser.name}` : "Farmer Login";
+    activeEntityLabel = sellerUser ? `🌾 ${sellerUser.name}` : (user?.role === "seller" ? `🌾 ${user.name}` : "Farmer Login");
     activeRoleColor = "var(--lite-green)";
     activeRoleBg = "var(--lite-green-dim)";
   } else if (page === "buyer" || role === "buyer") {
-    activeEntityLabel = buyerUser ? `🛒 ${buyerUser.name}` : "Buyer Login";
+    activeEntityLabel = buyerUser ? `🛒 ${buyerUser.name}` : (user?.role === "buyer" ? `🛒 ${user.name}` : "Buyer Login");
     activeRoleColor = "var(--burgundy)";
     activeRoleBg = "var(--burgundy-dim)";
   }
 
   const unreadNotifs = notifications.filter((n) => !n.is_read);
 
+  const handleMarkAllRead = async () => {
+    if (!user) return;
+    try {
+      await api.markAllNotifsRead(user.id);
+      refreshAppData();
+    } catch {
+      // silent
+    }
+  };
+
   return (
     <>
-      <LoginModal />
+      <LoginModal onLoginSuccess={(targetRole) => setPage(targetRole)} />
 
       {/* Ambient background blur mesh */}
       <div className="bg-canvas" aria-hidden="true">
@@ -325,7 +336,19 @@ function AppContent() {
                   >
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
                       <strong style={{ fontSize: 13, color: "var(--cream)" }}>Notifications</strong>
-                      <span style={{ fontSize: 11, color: "var(--text-subtle)" }}>{notifications.length} total</span>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                        {unreadNotifs.length > 0 && (
+                          <button
+                            type="button"
+                            className="btn-ghost"
+                            style={{ fontSize: 11, color: "var(--lite-green)", padding: "2px 6px", cursor: "pointer" }}
+                            onClick={handleMarkAllRead}
+                          >
+                            Mark all read
+                          </button>
+                        )}
+                        <span style={{ fontSize: 11, color: "var(--text-subtle)" }}>{notifications.length} total</span>
+                      </div>
                     </div>
                     {notifications.length === 0 ? (
                       <div style={{ fontSize: 12, color: "var(--text-subtle)", textAlign: "center", padding: "16px 0" }}>

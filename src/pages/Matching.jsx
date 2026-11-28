@@ -79,14 +79,34 @@ export default function Matching() {
   const createDemand = async (e) => {
     e.preventDefault();
     try {
+      let deadline = form.delivery_deadline;
+      if (deadline) {
+        const d = new Date(deadline);
+        if (!isNaN(d.getTime())) {
+          deadline = d.toISOString();
+        }
+      } else {
+        deadline = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+      }
+
       await api.createDemand({
         ...form,
         buyer_id: Number(form.buyer_id),
         quantity_required: Number(form.quantity_required),
         maximum_price: Number(form.maximum_price),
+        delivery_deadline: deadline,
       });
-      toast("Demand request posted!", "success");
+      toast("Demand request posted! AI Matching active.", "success");
       setShowModal(false);
+      setForm({
+        buyer_id: "",
+        produce_type: "",
+        quantity_required: "",
+        maximum_price: "",
+        quality_requirement: "A,B",
+        delivery_deadline: "",
+        delivery_location: "",
+      });
       load();
     } catch (e) {
       toast(e.message, "error");

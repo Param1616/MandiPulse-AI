@@ -64,10 +64,16 @@ export function AuthProvider({ children }) {
         if (res.supplier) {
           setSellerUser(res.supplier);
           localStorage.setItem("mandipulse_seller", JSON.stringify(res.supplier));
+        } else {
+          setSellerUser(null);
+          localStorage.removeItem("mandipulse_seller");
         }
         if (res.buyer) {
           setBuyerUser(res.buyer);
           localStorage.setItem("mandipulse_buyer", JSON.stringify(res.buyer));
+        } else {
+          setBuyerUser(null);
+          localStorage.removeItem("mandipulse_buyer");
         }
       }
     } catch (err) {
@@ -123,10 +129,16 @@ export function AuthProvider({ children }) {
       if (meRes.supplier) {
         setSellerUser(meRes.supplier);
         localStorage.setItem("mandipulse_seller", JSON.stringify(meRes.supplier));
+      } else {
+        setSellerUser(null);
+        localStorage.removeItem("mandipulse_seller");
       }
       if (meRes.buyer) {
         setBuyerUser(meRes.buyer);
         localStorage.setItem("mandipulse_buyer", JSON.stringify(meRes.buyer));
+      } else {
+        setBuyerUser(null);
+        localStorage.removeItem("mandipulse_buyer");
       }
 
       setShowLoginModal(false);
@@ -150,10 +162,16 @@ export function AuthProvider({ children }) {
       if (meRes.supplier) {
         setSellerUser(meRes.supplier);
         localStorage.setItem("mandipulse_seller", JSON.stringify(meRes.supplier));
+      } else {
+        setSellerUser(null);
+        localStorage.removeItem("mandipulse_seller");
       }
       if (meRes.buyer) {
         setBuyerUser(meRes.buyer);
         localStorage.setItem("mandipulse_buyer", JSON.stringify(meRes.buyer));
+      } else {
+        setBuyerUser(null);
+        localStorage.removeItem("mandipulse_buyer");
       }
 
       setShowLoginModal(false);
