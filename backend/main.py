@@ -171,6 +171,16 @@ class BidCounterRequest(BaseModel):
 class BidRejectRequest(BaseModel):
     reason: str
 
+class AutonomousNegotiationRequest(BaseModel):
+    listing_id: int
+    buyer_id: int
+    requested_quantity: float
+    max_price_per_kg: float
+    target_price_per_kg: Optional[float] = None
+    delivery_preference: str = "delivery"
+    delivery_location: Optional[str] = None
+    desired_delivery_date: Optional[datetime] = None
+
 class DemandCreate(BaseModel):
     buyer_id: int
     produce_type: str
@@ -562,6 +572,64 @@ def withdraw_bid(
         return withdrawn
     except ValueError as exc:
         raise HTTPException(400, detail=str(exc))
+
+
+@app.post("/negotiations/start")
+def start_autonomous_negotiation(
+    body: AutonomousNegotiationRequest,
+    current_user: Optional[models.User] = Depends(get_current_user_optional),
+    db: Session = Depends(get_session)
+):
+    """
+    Executes autonomous multi-round negotiation between Buyer AI Agent and Seller AI Agent.
+    Guarantees:
+    - Never drops below seller's floor price (min_acceptable_price).
+    - Never exceeds buyer's maximum budget ceiling (max_price_per_kg).
+    - Real database audit log persisted for each negotiation round.
+    - Atomic order confirmation upon consensus.
+    """
+    buyer_user_id = current_user.id if current_user and current_user.role == "buyer" else None
+    try:
+        result = IntelligentBiddingAgent.run_autonomous_negotiation(
+            db=db,
+            listing_id=body.listing_id,
+            buyer_id=body.buyer_id,
+            buyer_user_id=buyer_user_id,
+            requested_quantity=body.requested_quantity,
+            buyer_max_budget=body.max_price_per_kg,
+            buyer_target_price=body.target_price_per_kg,
+            delivery_preference=body.delivery_preference,
+            delivery_location=body.delivery_location,
+            desired_delivery_date=body.desired_delivery_date,
+        )
+        return result
+    except ValueError as exc:
+        raise HTTPException(400, detail=str(exc))
+
+
+@app.get("/negotiations/{bid_id}/timeline")
+def get_negotiation_timeline(
+    bid_id: int,
+    db: Session = Depends(get_session)
+):
+    """Fetch timeline of negotiation rounds from bid audit logs."""
+    logs = db.exec(
+        select(models.BidAuditLog)
+        .where(models.BidAuditLog.bid_id == bid_id)
+        .order_by(models.BidAuditLog.created_at.asc())
+    ).all()
+    timeline = []
+    for log in logs:
+        timeline.append({
+            "id": log.id,
+            "action": log.action,
+            "actor_role": log.actor_role,
+            "actor_name": log.actor_name,
+            "details": log.details,
+            "timestamp": log.created_at.isoformat(),
+        })
+    return timeline
+
 
 
 # ============================================================

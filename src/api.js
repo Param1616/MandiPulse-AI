@@ -75,6 +75,8 @@ export const api = {
   counterBid:       (bidId, body) => request(`/bids/${bidId}/counter`, { method: "POST", body: JSON.stringify(body) }),
   rejectBid:        (bidId, body) => request(`/bids/${bidId}/reject`, { method: "POST", body: JSON.stringify(body) }),
   withdrawBid:      (bidId)       => request(`/bids/${bidId}/withdraw`, { method: "POST" }),
+  startNegotiation: (body)        => request("/negotiations/start", { method: "POST", body: JSON.stringify(body) }),
+  negotiationTimeline: (bidId)    => request(`/negotiations/${bidId}/timeline`),
 
   // ── Demands ──
   demands:          ()            => request("/demands/"),

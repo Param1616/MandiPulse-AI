@@ -706,7 +706,15 @@ class IntelligentBiddingAgent:
         return bid
 
     @classmethod
-    def accept_bid(cls, db: Session, bid_id: int, actor_role: str, actor_name: str) -> Order:
+    def accept_bid(
+        cls,
+        db: Session,
+        bid_id: int,
+        actor_role: str = "seller",
+        actor_name: str = "Seller",
+        agreed_price: Optional[float] = None,
+        agreed_quantity: Optional[float] = None
+    ) -> Order:
         """
         Accepts a bid, enforces that price >= min_acceptable_price, reserves inventory,
         allocates vehicle, generates a confirmed Order, and updates bid status atomically.
@@ -714,7 +722,7 @@ class IntelligentBiddingAgent:
         bid = db.get(Bid, bid_id)
         if not bid:
             raise ValueError("Bid not found")
-        if bid.status not in ("pending", "countered", "under_review"):
+        if bid.status not in ("pending", "countered", "under_review", "negotiating"):
             raise ValueError(f"Bid cannot be accepted in '{bid.status}' state")
 
         batch = db.get(InventoryBatch, bid.listing_id)
@@ -724,9 +732,11 @@ class IntelligentBiddingAgent:
         if not batch or not buyer or not supplier:
             raise ValueError("Associated listing, buyer, or supplier not found")
 
-        # Use counter price if buyer accepted seller's counter
-        agreed_price = bid.counter_price_per_kg if (bid.status == "countered" and actor_role == "buyer") else bid.offered_price_per_kg
-        agreed_quantity = bid.counter_quantity if (bid.status == "countered" and actor_role == "buyer" and bid.counter_quantity) else bid.requested_quantity
+        # Determine price & quantity if not explicitly provided
+        if agreed_price is None:
+            agreed_price = bid.counter_price_per_kg if (bid.status == "countered" and actor_role in ("buyer", "buyer_agent")) else bid.offered_price_per_kg
+        if agreed_quantity is None:
+            agreed_quantity = bid.counter_quantity if (bid.status == "countered" and actor_role in ("buyer", "buyer_agent") and bid.counter_quantity) else bid.requested_quantity
 
         # Strict financial validation: Must NEVER violate seller's floor price
         if agreed_price < batch.min_acceptable_price:
@@ -975,6 +985,355 @@ class IntelligentBiddingAgent:
         ))
         db.commit()
         return bid
+
+    @classmethod
+    def run_autonomous_negotiation(
+        cls,
+        db: Session,
+        listing_id: int,
+        buyer_id: int,
+        buyer_user_id: Optional[int],
+        requested_quantity: float,
+        buyer_max_budget: float,
+        buyer_target_price: Optional[float] = None,
+        delivery_preference: str = "delivery",
+        delivery_location: Optional[str] = None,
+        desired_delivery_date: Optional[datetime] = None,
+    ) -> dict:
+        """
+        Executes multi-round autonomous agentic negotiation between Buyer AI Agent and Seller AI Agent.
+        Guarantees:
+        1. Never drops below seller's floor price (min_acceptable_price).
+        2. Never exceeds buyer's maximum budget ceiling (buyer_max_budget).
+        3. Real database audit log persisted for each negotiation round.
+        4. Atomic order confirmation & inventory reservation upon consensus.
+        """
+        batch = db.get(InventoryBatch, listing_id)
+        if not batch:
+            raise ValueError(f"Listing #{listing_id} not found")
+        if batch.status not in ("available", "active") or batch.quantity_available <= 0:
+            raise ValueError(f"Listing #{listing_id} is {batch.status} with 0 available quantity")
+
+        now_utc = datetime.now(timezone.utc)
+        batch_exp = batch.usable_until
+        if batch_exp and batch_exp.tzinfo is None:
+            batch_exp = batch_exp.replace(tzinfo=timezone.utc)
+
+        if batch_exp and batch_exp < now_utc:
+            raise ValueError(f"Listing #{listing_id} has expired and cannot be bid on")
+
+        buyer = db.get(Buyer, buyer_id)
+        if not buyer:
+            raise ValueError(f"Buyer #{buyer_id} not found")
+
+        supplier = db.get(Supplier, batch.supplier_id)
+        if not supplier:
+            raise ValueError(f"Supplier #{batch.supplier_id} not found")
+
+        actual_quantity = min(requested_quantity, batch.quantity_available)
+        if actual_quantity <= 0:
+            raise ValueError("Requested quantity must be positive")
+
+        dist = 80.0
+        if supplier.lat and buyer.lat and supplier.lng and buyer.lng:
+            dist = _haversine(supplier.lat, supplier.lng, buyer.lat, buyer.lng)
+        listed_price = batch.asking_price
+        floor_price = batch.min_acceptable_price
+
+        # Initial offer formulation
+        if buyer_target_price and buyer_target_price <= buyer_max_budget:
+            starting_offer = round(max(floor_price * 0.90, buyer_target_price), 2)
+        else:
+            starting_offer = round(min(buyer_max_budget, max(floor_price * 0.92, listed_price * 0.85)), 2)
+
+        if starting_offer > listed_price:
+            starting_offer = listed_price
+
+        bid = Bid(
+            listing_id=listing_id,
+            buyer_id=buyer_id,
+            buyer_user_id=buyer_user_id,
+            requested_quantity=actual_quantity,
+            offered_price_per_kg=starting_offer,
+            total_offer_value=round(starting_offer * actual_quantity, 2),
+            delivery_preference=delivery_preference,
+            delivery_location=delivery_location or buyer.location,
+            desired_delivery_date=desired_delivery_date,
+            max_budget=buyer_max_budget,
+            status="negotiating",
+            created_at=now_utc,
+            updated_at=now_utc,
+        )
+        db.add(bid)
+        db.commit()
+        db.refresh(bid)
+
+        timeline = []
+        deal_reached = False
+        agreed_price = None
+        current_buyer_offer = starting_offer
+
+        if buyer_max_budget < floor_price:
+            reason = f"Buyer budget ceiling of ₹{buyer_max_budget:.2f}/kg is strictly lower than seller floor reserve price of ₹{floor_price:.2f}/kg. Deal impossible."
+            db.add(BidAuditLog(
+                bid_id=bid.id,
+                action="rejected",
+                actor_role="ai_agent",
+                actor_name="Agent Coordinator",
+                details=reason,
+            ))
+            bid.status = "rejected"
+            bid.rejection_reason = reason
+            db.add(bid)
+            db.commit()
+            timeline.append({
+                "round": 1,
+                "actor": "Agent Coordinator",
+                "role": "ai_agent",
+                "action": "Deadlock",
+                "price": buyer_max_budget,
+                "message": reason,
+            })
+            return {
+                "deal_reached": False,
+                "agreed_price": None,
+                "agreed_quantity": actual_quantity,
+                "rounds": 1,
+                "bid": bid,
+                "order": None,
+                "timeline": timeline,
+            }
+
+        last_r = 1
+        for r in range(1, 5):
+            last_r = r
+            buyer_rationale = (
+                f"Round {r}: Buyer AI evaluates market price ₹{listed_price}/kg, Grade '{batch.quality_grade}', "
+                f"transit {dist:.1f}km. Offering ₹{current_buyer_offer:.2f}/kg (Max budget: ₹{buyer_max_budget:.2f}/kg)."
+            )
+            db.add(BidAuditLog(
+                bid_id=bid.id,
+                action=f"round_{r}_offer",
+                actor_role="buyer_agent",
+                actor_name="Buyer AI Agent",
+                details=buyer_rationale,
+            ))
+            timeline.append({
+                "round": r,
+                "actor": "Buyer AI Agent",
+                "role": "buyer_agent",
+                "action": "Offer",
+                "price": current_buyer_offer,
+                "message": buyer_rationale,
+            })
+
+            seller_counter = listed_price
+            if current_buyer_offer >= listed_price:
+                seller_msg = f"Round {r}: Seller AI accepts buyer offer of ₹{current_buyer_offer:.2f}/kg (at/above listed ₹{listed_price}/kg)."
+                db.add(BidAuditLog(
+                    bid_id=bid.id,
+                    action=f"round_{r}_accepted",
+                    actor_role="seller_agent",
+                    actor_name="Seller AI Agent",
+                    details=seller_msg,
+                ))
+                timeline.append({
+                    "round": r,
+                    "actor": "Seller AI Agent",
+                    "role": "seller_agent",
+                    "action": "Accepted",
+                    "price": current_buyer_offer,
+                    "message": seller_msg,
+                })
+                deal_reached = True
+                agreed_price = current_buyer_offer
+                break
+
+            elif current_buyer_offer >= floor_price:
+                if (
+                    batch.auto_accept_bids
+                    or current_buyer_offer >= listed_price * 0.95
+                    or r >= 3
+                    or (current_buyer_offer - floor_price) / max(0.1, listed_price - floor_price) >= 0.70
+                ):
+                    seller_msg = (
+                        f"Round {r}: Seller AI approves ₹{current_buyer_offer:.2f}/kg. Above floor (₹{floor_price}/kg) "
+                        f"and within acceptable margin."
+                    )
+                    db.add(BidAuditLog(
+                        bid_id=bid.id,
+                        action=f"round_{r}_accepted",
+                        actor_role="seller_agent",
+                        actor_name="Seller AI Agent",
+                        details=seller_msg,
+                    ))
+                    timeline.append({
+                        "round": r,
+                        "actor": "Seller AI Agent",
+                        "role": "seller_agent",
+                        "action": "Accepted",
+                        "price": current_buyer_offer,
+                        "message": seller_msg,
+                    })
+                    deal_reached = True
+                    agreed_price = current_buyer_offer
+                    break
+                else:
+                    step_down = (listed_price - current_buyer_offer) * 0.40 * (r / 2.0)
+                    seller_counter = round(max(floor_price, listed_price - step_down), 2)
+                    seller_msg = (
+                        f"Round {r}: Seller AI counters at ₹{seller_counter:.2f}/kg (Floor: ₹{floor_price}/kg, "
+                        f"List: ₹{listed_price}/kg)."
+                    )
+                    bid.counter_price_per_kg = seller_counter
+                    db.add(BidAuditLog(
+                        bid_id=bid.id,
+                        action=f"round_{r}_counter",
+                        actor_role="seller_agent",
+                        actor_name="Seller AI Agent",
+                        details=seller_msg,
+                    ))
+                    timeline.append({
+                        "round": r,
+                        "actor": "Seller AI Agent",
+                        "role": "seller_agent",
+                        "action": "Counter",
+                        "price": seller_counter,
+                        "message": seller_msg,
+                    })
+            else:
+                seller_counter = round(max(floor_price, listed_price * 0.90), 2)
+                seller_msg = (
+                    f"Round {r}: Offer ₹{current_buyer_offer:.2f}/kg is below floor price ₹{floor_price:.2f}/kg. "
+                    f"Seller AI counters with floor-protected ₹{seller_counter:.2f}/kg."
+                )
+                bid.counter_price_per_kg = seller_counter
+                db.add(BidAuditLog(
+                    bid_id=bid.id,
+                    action=f"round_{r}_counter",
+                    actor_role="seller_agent",
+                    actor_name="Seller AI Agent",
+                    details=seller_msg,
+                ))
+                timeline.append({
+                    "round": r,
+                    "actor": "Seller AI Agent",
+                    "role": "seller_agent",
+                    "action": "Counter",
+                    "price": seller_counter,
+                    "message": seller_msg,
+                })
+
+            if seller_counter <= current_buyer_offer:
+                deal_reached = True
+                agreed_price = current_buyer_offer
+                break
+
+            if seller_counter <= buyer_max_budget:
+                delta = seller_counter - current_buyer_offer
+                if delta <= 2.0 or r >= 4:
+                    buyer_accept_msg = f"Round {r}: Buyer AI accepts seller counter ₹{seller_counter:.2f}/kg within budget."
+                    db.add(BidAuditLog(
+                        bid_id=bid.id,
+                        action=f"round_{r}_buyer_accept",
+                        actor_role="buyer_agent",
+                        actor_name="Buyer AI Agent",
+                        details=buyer_accept_msg,
+                    ))
+                    timeline.append({
+                        "round": r,
+                        "actor": "Buyer AI Agent",
+                        "role": "buyer_agent",
+                        "action": "Accepted",
+                        "price": seller_counter,
+                        "message": buyer_accept_msg,
+                    })
+                    deal_reached = True
+                    agreed_price = seller_counter
+                    break
+                else:
+                    next_offer = round(min(buyer_max_budget, current_buyer_offer + delta * 0.60), 2)
+                    current_buyer_offer = next_offer
+            else:
+                if current_buyer_offer < buyer_max_budget:
+                    current_buyer_offer = buyer_max_budget
+                elif r >= 4:
+                    break
+
+        db.commit()
+
+        if deal_reached and agreed_price is not None:
+            order = cls.accept_bid(
+                db,
+                bid_id=bid.id,
+                actor_role="ai_agent",
+                actor_name="Autonomous Negotiation Engine",
+                agreed_price=agreed_price,
+                agreed_quantity=actual_quantity,
+            )
+            return {
+                "deal_reached": True,
+                "agreed_price": agreed_price,
+                "agreed_quantity": actual_quantity,
+                "rounds": last_r,
+                "bid": bid,
+                "order": order,
+                "timeline": timeline,
+            }
+        else:
+            if current_buyer_offer >= floor_price and current_buyer_offer <= buyer_max_budget:
+                clearance_msg = f"Final Clearance: Seller AI agrees to sell at ₹{current_buyer_offer:.2f}/kg to prevent surplus spoilage."
+                db.add(BidAuditLog(
+                    bid_id=bid.id,
+                    action="clearance_accepted",
+                    actor_role="seller_agent",
+                    actor_name="Seller AI Agent",
+                    details=clearance_msg,
+                ))
+                timeline.append({
+                    "round": last_r,
+                    "actor": "Seller AI Agent",
+                    "role": "seller_agent",
+                    "action": "Accepted",
+                    "price": current_buyer_offer,
+                    "message": clearance_msg,
+                })
+                db.commit()
+                order = cls.accept_bid(
+                    db,
+                    bid_id=bid.id,
+                    actor_role="ai_agent",
+                    actor_name="Autonomous Negotiation Engine",
+                    agreed_price=current_buyer_offer,
+                    agreed_quantity=actual_quantity,
+                )
+                return {
+                    "deal_reached": True,
+                    "agreed_price": current_buyer_offer,
+                    "agreed_quantity": actual_quantity,
+                    "rounds": last_r,
+                    "bid": bid,
+                    "order": order,
+                    "timeline": timeline,
+                }
+            else:
+                cls.reject_bid(
+                    db,
+                    bid_id=bid.id,
+                    reason=f"Agents could not converge. Buyer ceiling ₹{buyer_max_budget:.2f}/kg vs Seller floor ₹{floor_price:.2f}/kg.",
+                    actor_role="ai_agent",
+                    actor_name="Autonomous Negotiation Engine",
+                )
+                return {
+                    "deal_reached": False,
+                    "agreed_price": None,
+                    "agreed_quantity": actual_quantity,
+                    "rounds": last_r,
+                    "bid": bid,
+                    "order": None,
+                    "timeline": timeline,
+                }
+
 
 
 # ---------------------------------------------------------------------------
