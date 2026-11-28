@@ -11,6 +11,8 @@ import {
   Truck,
   X,
   Zap,
+  Activity,
+  RefreshCw,
 } from "lucide-react";
 
 const fmt = (n) => (typeof n === "number" ? n.toLocaleString("en-IN") : n ?? "—");
@@ -32,11 +34,12 @@ export default function BuyerDashboard() {
   const { buyerUser, openLogin } = useAuth();
   const toast = useToast();
 
-  const [activeTab, setActiveTab] = useState("marketplace"); // "marketplace" | "bids" | "orders"
+  const [activeTab, setActiveTab] = useState("marketplace"); // "marketplace" | "bids" | "feed" | "orders"
   const [surplusLots, setSurplusLots] = useState([]);
   const [suppliersMap, setSuppliersMap] = useState({});
   const [myBids, setMyBids] = useState([]);
   const [myOrders, setMyOrders] = useState([]);
+  const [activityFeed, setActivityFeed] = useState([]);
 
   // Search & Filter State
   const [searchTerm, setSearchTerm] = useState("");
@@ -50,6 +53,7 @@ export default function BuyerDashboard() {
     requested_quantity: "50",
     max_price_per_kg: "22",
     target_price_per_kg: "18",
+    delivery_location: "Mumbai Central Kitchen",
     delivery_preference: "delivery",
   });
   const [negotiatingState, setNegotiatingState] = useState("idle"); // "idle" | "running" | "completed"
@@ -59,9 +63,10 @@ export default function BuyerDashboard() {
   // Load Marketplace & User Data safely
   const loadData = useCallback(async () => {
     try {
-      const [allBatches, allSuppliers] = await Promise.all([
+      const [allBatches, allSuppliers, feed] = await Promise.all([
         api.inventory().catch(() => []),
         api.suppliers().catch(() => []),
+        api.negotiationFeed().catch(() => []),
       ]);
 
       const sMap = {};
@@ -75,6 +80,7 @@ export default function BuyerDashboard() {
         (b) => b && (b.status === "available" || b.status === "active") && (b.quantity_available || 0) > 0
       );
       setSurplusLots(available);
+      setActivityFeed(feed || []);
 
       // If buyer user is authenticated, load their bids & orders
       if (buyerUser) {
@@ -109,6 +115,7 @@ export default function BuyerDashboard() {
       requested_quantity: String(Math.min(50, lot.quantity_available || 50)),
       max_price_per_kg: String(lot.asking_price || 25),
       target_price_per_kg: String(Math.round((lot.asking_price || 25) * 0.85)),
+      delivery_location: buyerUser?.location || "Mumbai Central Kitchen",
       delivery_preference: "delivery",
     });
     setNegotiatingState("idle");
@@ -146,7 +153,7 @@ export default function BuyerDashboard() {
         max_price_per_kg: maxBudget,
         target_price_per_kg: targetPrice > 0 ? targetPrice : undefined,
         delivery_preference: negotiationForm.delivery_preference,
-        delivery_location: buyerUser.location,
+        delivery_location: negotiationForm.delivery_location || buyerUser.location,
       });
 
       setNegotiationResult(res);
@@ -219,7 +226,7 @@ export default function BuyerDashboard() {
             )}
           </div>
           <p style={{ fontSize: 14, color: "var(--text-secondary)", marginTop: 4 }}>
-            Wholesale Surplus Marketplace · Autonomous AI Bidding Mesh · Verified Quality
+            Wholesale Surplus Marketplace · Autonomous AI Bidding & Allocation Mesh · Budget Ceilings Guaranteed
           </p>
         </div>
 
@@ -231,6 +238,7 @@ export default function BuyerDashboard() {
           padding: 4,
           borderRadius: "var(--r-md)",
           border: "1px solid var(--border)",
+          flexWrap: "wrap",
         }}>
           <button
             onClick={() => setActiveTab("marketplace")}
@@ -266,7 +274,26 @@ export default function BuyerDashboard() {
               cursor: "pointer",
             }}
           >
-            My Bids ({myBids.length})
+            My Bids & Allocations ({myBids.length})
+          </button>
+          <button
+            onClick={() => setActiveTab("feed")}
+            style={{
+              padding: "8px 16px",
+              borderRadius: "var(--r-sm)",
+              fontSize: 13.5,
+              fontWeight: activeTab === "feed" ? 700 : 500,
+              background: activeTab === "feed" ? "#ffffff" : "transparent",
+              color: activeTab === "feed" ? "var(--primary)" : "var(--text-secondary)",
+              boxShadow: activeTab === "feed" ? "0 1px 3px rgba(0,0,0,0.08)" : "none",
+              cursor: "pointer",
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+            }}
+          >
+            <Activity size={14} />
+            <span>AI Activity Feed ({activityFeed.length})</span>
           </button>
           <button
             onClick={() => {
@@ -428,7 +455,7 @@ export default function BuyerDashboard() {
                     }}>
                       <div>
                         <span style={{ fontSize: 11, color: "var(--text-subtle)", textTransform: "uppercase" }}>
-                          Available Stock
+                          Available Quantity
                         </span>
                         <div style={{ fontSize: 16, fontWeight: 700, color: "var(--primary-deep)" }}>
                           {fmt(lot.quantity_available)} {lot.unit || "kg"}
@@ -448,7 +475,7 @@ export default function BuyerDashboard() {
                     {/* Supplier & Location */}
                     <div style={{ fontSize: 12.5, color: "var(--text-secondary)", marginBottom: 18 }}>
                       <div style={{ fontWeight: 600, color: "var(--primary-deep)" }}>
-                        🌾 {supplier?.name || "Local Farmer Supplier"}
+                        🌾 {supplier?.name || "Verified Farm Supplier"}
                       </div>
                       <div style={{ display: "flex", alignItems: "center", gap: 5, marginTop: 3 }}>
                         <MapPin size={13} color="var(--primary)" />
@@ -456,14 +483,14 @@ export default function BuyerDashboard() {
                       </div>
                     </div>
 
-                    {/* Prominent AI Action Button */}
+                    {/* Deploy AI Buying Agent Button */}
                     <button
                       className="btn-ai"
                       style={{ width: "100%", padding: "11px 16px" }}
                       onClick={() => handleOpenNegotiation(lot)}
                     >
                       <Zap size={16} />
-                      <span>⚡ ACTIVATE MY AI BUYING AGENT</span>
+                      <span>⚡ DEPLOY AI BUYING AGENT</span>
                     </button>
                   </div>
                 );
@@ -473,7 +500,7 @@ export default function BuyerDashboard() {
         </div>
       )}
 
-      {/* ── Tab 2: My Bids View ── */}
+      {/* ── Tab 2: My Bids & Allocations View ── */}
       {activeTab === "bids" && (
         <div style={{
           background: "#ffffff",
@@ -483,7 +510,7 @@ export default function BuyerDashboard() {
         }}>
           {myBids.length === 0 ? (
             <div style={{ padding: "48px 24px", textAlign: "center", color: "var(--text-secondary)" }}>
-              You have not placed any bids yet. Activate your AI Buying Agent on any marketplace produce lot.
+              You have not placed any bids yet. Deploy your AI Buying Agent on any marketplace produce lot.
             </div>
           ) : (
             <div style={{ overflowX: "auto" }}>
@@ -495,44 +522,56 @@ export default function BuyerDashboard() {
                     <th style={{ padding: "14px 18px", fontWeight: 600 }}>Offered Price</th>
                     <th style={{ padding: "14px 18px", fontWeight: 600 }}>Budget Ceiling</th>
                     <th style={{ padding: "14px 18px", fontWeight: 600 }}>Status</th>
-                    <th style={{ padding: "14px 18px", fontWeight: 600 }}>Negotiation Detail</th>
+                    <th style={{ padding: "14px 18px", fontWeight: 600 }}>Negotiation Trace</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {myBids.map((bid) => (
-                    <tr key={bid.id} style={{ borderBottom: "1px solid #f3f4f6" }}>
-                      <td style={{ padding: "14px 18px", fontWeight: 700, color: "var(--primary-deep)" }}>
-                        Lot #{bid.listing_id}
-                      </td>
-                      <td style={{ padding: "14px 18px", fontWeight: 600 }}>
-                        {bid.requested_quantity} kg
-                      </td>
-                      <td style={{ padding: "14px 18px", fontWeight: 700, color: "var(--primary-deep)" }}>
-                        ₹{bid.offered_price_per_kg}/kg
-                      </td>
-                      <td style={{ padding: "14px 18px", color: "var(--text-secondary)" }}>
-                        {bid.max_budget ? `₹${bid.max_budget}/kg` : "—"}
-                      </td>
-                      <td style={{ padding: "14px 18px" }}>
-                        <span className={`badge-clean ${
-                          bid.status === "accepted" ? "badge-fresh" :
-                          bid.status === "rejected" ? "badge-critical" :
-                          bid.status === "negotiating" ? "badge-ai" : "badge-urgent"
-                        }`}>
-                          {bid.status}
-                        </span>
-                      </td>
-                      <td style={{ padding: "14px 18px", fontSize: 12.5, color: "var(--text-secondary)" }}>
-                        {bid.status === "accepted" ? (
-                          <span style={{ color: "#166534", fontWeight: 600 }}>✓ Order Created</span>
-                        ) : bid.counter_price_per_kg ? (
-                          <span>Seller countered at ₹{bid.counter_price_per_kg}/kg</span>
-                        ) : (
-                          <span>Autonomous Bidding Engine</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
+                  {myBids.map((bid) => {
+                    const isAllocated = bid.status === "accepted" || bid.status === "allocated";
+                    const isOutbid = bid.status === "outbid";
+                    const isNegotiating = bid.status === "negotiating" || bid.status === "pending";
+
+                    return (
+                      <tr key={bid.id} style={{ borderBottom: "1px solid #f3f4f6" }}>
+                        <td style={{ padding: "14px 18px", fontWeight: 700, color: "var(--primary-deep)" }}>
+                          Lot #{bid.listing_id}
+                        </td>
+                        <td style={{ padding: "14px 18px", fontWeight: 600 }}>
+                          {bid.requested_quantity} kg
+                        </td>
+                        <td style={{ padding: "14px 18px", fontWeight: 700, color: "var(--primary-deep)" }}>
+                          ₹{bid.offered_price_per_kg}/kg
+                        </td>
+                        <td style={{ padding: "14px 18px", color: "var(--text-secondary)" }}>
+                          {bid.max_budget ? `₹${bid.max_budget}/kg` : "—"}
+                        </td>
+                        <td style={{ padding: "14px 18px" }}>
+                          <span className={`badge-clean ${
+                            isAllocated ? "badge-fresh" :
+                            isOutbid ? "badge-critical" :
+                            bid.status === "rejected" ? "badge-critical" :
+                            isNegotiating ? "badge-ai" : "badge-urgent"
+                          }`}>
+                            {isAllocated ? "Allocated / Deal Closed" :
+                             isOutbid ? "Outbid" :
+                             bid.status === "rejected" ? "Rejected" :
+                             bid.status}
+                          </span>
+                        </td>
+                        <td style={{ padding: "14px 18px", fontSize: 12.5, color: "var(--text-secondary)" }}>
+                          {isAllocated ? (
+                            <span style={{ color: "#166534", fontWeight: 700 }}>✓ Order Confirmed</span>
+                          ) : isOutbid ? (
+                            <span style={{ color: "#dc2626" }}>Outbid by higher competitor</span>
+                          ) : bid.counter_price_per_kg ? (
+                            <span>Seller countered: ₹{bid.counter_price_per_kg}/kg</span>
+                          ) : (
+                            <span>Autonomous Agentic Mesh</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -540,7 +579,88 @@ export default function BuyerDashboard() {
         </div>
       )}
 
-      {/* ── Tab 3: Confirmed Orders View ── */}
+      {/* ── Tab 3: Live AI Agent Activity Feed ── */}
+      {activeTab === "feed" && (
+        <div style={{
+          background: "#ffffff",
+          border: "1px solid var(--border)",
+          borderRadius: "var(--r-lg)",
+          padding: "24px",
+          boxShadow: "var(--shadow-card)",
+        }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 18 }}>
+            <div>
+              <h2 style={{ fontSize: 18, fontWeight: 700, color: "var(--primary-deep)" }}>
+                AI Agent Live Activity & Negotiation Feed
+              </h2>
+              <p style={{ fontSize: 13, color: "var(--text-secondary)", marginTop: 2 }}>
+                Transparent round-by-round offers, counters, and split allocation traces across all produce listings.
+              </p>
+            </div>
+            <button
+              className="btn-secondary"
+              style={{ padding: "6px 12px", fontSize: 12.5 }}
+              onClick={loadData}
+            >
+              <RefreshCw size={14} /> Refresh
+            </button>
+          </div>
+
+          {activityFeed.length === 0 ? (
+            <div style={{ padding: "36px 20px", textAlign: "center", color: "var(--text-secondary)" }}>
+              No negotiation activity logged yet. Deploy your AI Buying Agent to initiate real-time rounds.
+            </div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              {activityFeed.map((item) => {
+                const isAccept = item.action.includes("accepted") || item.action.includes("allocated");
+                const isReject = item.action.includes("reject") || item.action.includes("outbid");
+
+                return (
+                  <div
+                    key={item.id}
+                    style={{
+                      padding: "14px 18px",
+                      borderRadius: "var(--r-md)",
+                      border: "1px solid var(--border)",
+                      background: isAccept ? "#f0fdf4" : isReject ? "#fef2f2" : "#faf9f5",
+                      display: "flex",
+                      alignItems: "flex-start",
+                      justifyContent: "space-between",
+                      gap: 16,
+                    }}
+                  >
+                    <div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
+                        <span style={{ fontWeight: 700, fontSize: 13.5, color: "var(--primary-deep)" }}>
+                          {item.actor_name}
+                        </span>
+                        <span className={`badge-clean ${
+                          isAccept ? "badge-fresh" : isReject ? "badge-critical" : "badge-ai"
+                        }`} style={{ fontSize: 11 }}>
+                          {item.action}
+                        </span>
+                        <span style={{ fontSize: 11.5, color: "var(--text-subtle)" }}>
+                          Bid #{item.bid_id}
+                        </span>
+                      </div>
+                      <p style={{ fontSize: 13, color: "var(--text-secondary)", margin: 0, lineHeight: 1.5 }}>
+                        {item.details}
+                      </p>
+                    </div>
+
+                    <span style={{ fontSize: 11.5, color: "var(--text-subtle)", whiteSpace: "nowrap" }}>
+                      {new Date(item.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ── Tab 4: Confirmed Orders View ── */}
       {activeTab === "orders" && (
         <div style={{
           background: "#ffffff",
@@ -550,7 +670,7 @@ export default function BuyerDashboard() {
         }}>
           {myOrders.length === 0 ? (
             <div style={{ padding: "48px 24px", textAlign: "center", color: "var(--text-secondary)" }}>
-              No confirmed orders yet. Once your AI agent closes a negotiation, confirmed orders will appear here.
+              No confirmed orders yet. Once your AI agent closes an allocation, confirmed orders will appear here.
             </div>
           ) : (
             <div style={{ overflowX: "auto" }}>
@@ -598,27 +718,35 @@ export default function BuyerDashboard() {
         </div>
       )}
 
-      {/* ── Modal: Autonomous AI Bidding & Negotiation ── */}
+      {/* ── Modal: Deploy AI Buying Agent & Autonomous Bidding ── */}
       {negotiationLot && (
-        <div className="modal-overlay">
-          <div className="modal-content-box" style={{ maxWidth: 640 }}>
-            <div className="modal-header">
+        <div className="modal-backdrop">
+          <div className="modal-box" style={{ maxWidth: 640, padding: 0 }}>
+            <div style={{
+              padding: "18px 24px",
+              borderBottom: "1px solid #e5e7eb",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              background: "#faf9f5",
+            }}>
               <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                 <div style={{
-                  width: 32,
-                  height: 32,
-                  borderRadius: "var(--r-sm)",
-                  background: "var(--sage-bg)",
-                  color: "var(--primary)",
+                  width: 34,
+                  height: 34,
+                  borderRadius: "8px",
+                  background: "#ecfdf5",
+                  color: "#166534",
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
+                  border: "1px solid #bbf7d0",
                 }}>
                   <Zap size={18} />
                 </div>
                 <div>
-                  <h3 style={{ fontSize: 17, fontWeight: 700, color: "var(--primary-deep)" }}>
-                    Autonomous AI Buying Agent
+                  <h3 style={{ fontSize: 17, fontWeight: 700, color: "var(--primary-deep)", margin: 0 }}>
+                    Deploy AI Buying Agent
                   </h3>
                   <div style={{ fontSize: 12, color: "var(--text-subtle)" }}>
                     Negotiating for {negotiationLot.produce_type} (Lot #{negotiationLot.id})
@@ -628,7 +756,7 @@ export default function BuyerDashboard() {
 
               <button
                 onClick={() => setNegotiationLot(null)}
-                style={{ color: "var(--text-muted)" }}
+                style={{ color: "#6b7280" }}
                 disabled={negotiatingState === "running"}
               >
                 <X size={20} />
@@ -636,7 +764,7 @@ export default function BuyerDashboard() {
             </div>
 
             {/* Modal Body */}
-            <div className="modal-body">
+            <div style={{ padding: 24, maxHeight: "80vh", overflowY: "auto" }}>
               {/* Produce Lot Summary Card */}
               <div style={{
                 background: "#faf9f5",
@@ -649,19 +777,19 @@ export default function BuyerDashboard() {
                 gap: 12,
               }}>
                 <div>
-                  <span style={{ fontSize: 11, color: "var(--text-subtle)", textTransform: "uppercase" }}>Listed Price</span>
+                  <span style={{ fontSize: 11, color: "var(--text-subtle)", textTransform: "uppercase" }}>Listed Asking Price</span>
                   <div style={{ fontSize: 15, fontWeight: 700, color: "var(--primary-deep)" }}>
                     ₹{negotiationLot.asking_price}/kg
                   </div>
                 </div>
                 <div>
-                  <span style={{ fontSize: 11, color: "var(--text-subtle)", textTransform: "uppercase" }}>Available</span>
+                  <span style={{ fontSize: 11, color: "var(--text-subtle)", textTransform: "uppercase" }}>Available Surplus</span>
                   <div style={{ fontSize: 15, fontWeight: 700, color: "var(--primary-deep)" }}>
                     {fmt(negotiationLot.quantity_available)} kg
                   </div>
                 </div>
                 <div>
-                  <span style={{ fontSize: 11, color: "var(--text-subtle)", textTransform: "uppercase" }}>Grade & Quality</span>
+                  <span style={{ fontSize: 11, color: "var(--text-subtle)", textTransform: "uppercase" }}>Quality Grade</span>
                   <div style={{ fontSize: 15, fontWeight: 700, color: "var(--primary-deep)" }}>
                     Grade {negotiationLot.quality_grade}
                   </div>
@@ -675,7 +803,7 @@ export default function BuyerDashboard() {
                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
                       <div>
                         <label style={{ fontSize: 12.5, fontWeight: 600, color: "var(--text-secondary)", marginBottom: 4, display: "block" }}>
-                          Requested Quantity (kg)
+                          Required Quantity (kg) *
                         </label>
                         <input
                           type="number"
@@ -689,7 +817,7 @@ export default function BuyerDashboard() {
 
                       <div>
                         <label style={{ fontSize: 12.5, fontWeight: 600, color: "var(--text-secondary)", marginBottom: 4, display: "block" }}>
-                          Max Budget Ceiling (₹/kg)
+                          Max Price Ceiling (₹/kg) *
                         </label>
                         <input
                           type="number"
@@ -701,7 +829,7 @@ export default function BuyerDashboard() {
                           required
                         />
                         <span style={{ fontSize: 11, color: "var(--text-subtle)" }}>
-                          AI agent will NEVER bid above this limit.
+                          Hard guardrail: Agent will NEVER pay above this limit.
                         </span>
                       </div>
                     </div>
@@ -709,7 +837,7 @@ export default function BuyerDashboard() {
                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
                       <div>
                         <label style={{ fontSize: 12.5, fontWeight: 600, color: "var(--text-secondary)", marginBottom: 4, display: "block" }}>
-                          Target Price (₹/kg)
+                          Opening Target Price (₹/kg)
                         </label>
                         <input
                           type="number"
@@ -718,24 +846,38 @@ export default function BuyerDashboard() {
                           value={negotiationForm.target_price_per_kg}
                           onChange={(e) => setNegotiationForm({ ...negotiationForm, target_price_per_kg: e.target.value })}
                           disabled={negotiatingState === "running"}
-                          placeholder="Opening target"
+                          placeholder="Opening offer"
                         />
                       </div>
 
                       <div>
                         <label style={{ fontSize: 12.5, fontWeight: 600, color: "var(--text-secondary)", marginBottom: 4, display: "block" }}>
-                          Logistics Preference
+                          Delivery Location *
                         </label>
-                        <select
+                        <input
                           className="input-clean"
-                          value={negotiationForm.delivery_preference}
-                          onChange={(e) => setNegotiationForm({ ...negotiationForm, delivery_preference: e.target.value })}
+                          value={negotiationForm.delivery_location}
+                          onChange={(e) => setNegotiationForm({ ...negotiationForm, delivery_location: e.target.value })}
                           disabled={negotiatingState === "running"}
-                        >
-                          <option value="delivery">Express Cold-Chain Delivery</option>
-                          <option value="pickup">Self Yard Pickup</option>
-                        </select>
+                          placeholder="e.g. Mumbai Kitchen"
+                          required
+                        />
                       </div>
+                    </div>
+
+                    <div>
+                      <label style={{ fontSize: 12.5, fontWeight: 600, color: "var(--text-secondary)", marginBottom: 4, display: "block" }}>
+                        Logistics Preference
+                      </label>
+                      <select
+                        className="input-clean"
+                        value={negotiationForm.delivery_preference}
+                        onChange={(e) => setNegotiationForm({ ...negotiationForm, delivery_preference: e.target.value })}
+                        disabled={negotiatingState === "running"}
+                      >
+                        <option value="delivery">Express Cold-Chain Delivery</option>
+                        <option value="pickup">Self Yard Pickup</option>
+                      </select>
                     </div>
 
                     <button
@@ -745,9 +887,9 @@ export default function BuyerDashboard() {
                       disabled={negotiatingState === "running"}
                     >
                       {negotiatingState === "running" ? (
-                        <span>🤖 AI AGENTS ARE NEGOTIATING...</span>
+                        <span>🤖 AI AGENTS NEGOTIATING IN REAL-TIME...</span>
                       ) : (
-                        <span>⚡ START AUTONOMOUS AI NEGOTIATION</span>
+                        <span>⚡ DEPLOY AUTONOMOUS BUYING AGENT</span>
                       )}
                     </button>
                   </div>
@@ -831,7 +973,7 @@ export default function BuyerDashboard() {
                             ⚠️ Deal Protected by Seller Reserve Floor
                           </div>
                           <p style={{ fontSize: 13.5, color: "#b45309", marginBottom: 12 }}>
-                            Your maximum budget was below the seller's protected floor price. No transaction was executed.
+                            Your maximum budget ceiling was below the seller's protected reserve floor price. No transaction occurred.
                           </p>
                           <button
                             className="btn-secondary"
@@ -850,7 +992,7 @@ export default function BuyerDashboard() {
 
             {/* Footer */}
             {negotiatingState !== "completed" && (
-              <div className="modal-footer">
+              <div style={{ padding: "14px 24px", borderTop: "1px solid #e5e7eb", display: "flex", justifyContent: "flex-end", background: "#faf9f5" }}>
                 <button
                   type="button"
                   className="btn-secondary"

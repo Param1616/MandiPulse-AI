@@ -29,6 +29,7 @@ from .agents import (
     IntelligentBiddingAgent, LogisticsAgent, _log, _notify,
     _haversine, estimate_eta, transport_cost, PLATFORM_FEE_RATE
 )
+from .allocation import AutonomousAllocationEngine, BuyerAgent, SellerAgent
 
 app = FastAPI(
     title="MandiPulse AI API",
@@ -180,6 +181,16 @@ class AutonomousNegotiationRequest(BaseModel):
     delivery_preference: str = "delivery"
     delivery_location: Optional[str] = None
     desired_delivery_date: Optional[datetime] = None
+
+class CompetingBuyerItem(BaseModel):
+    buyer_id: int
+    requested_quantity: float
+    max_price_per_kg: float
+    target_price_per_kg: Optional[float] = None
+
+class MultiBuyerAllocationRequest(BaseModel):
+    listing_id: int
+    competing_buyers: Optional[List[CompetingBuyerItem]] = None
 
 class DemandCreate(BaseModel):
     buyer_id: int
@@ -629,6 +640,101 @@ def get_negotiation_timeline(
             "timestamp": log.created_at.isoformat(),
         })
     return timeline
+
+
+@app.post("/negotiations/allocate")
+def run_competing_allocation(
+    body: MultiBuyerAllocationRequest,
+    db: Session = Depends(get_session)
+):
+    """
+    Autonomous multi-buyer negotiation & split allocation engine.
+    Allocates surplus lot among competing buyers based on price, location proximity, and quantity fit.
+    Supports smart partial/split allocation and atomic stock reservation.
+    """
+    try:
+        buyers_data = [b.dict() for b in body.competing_buyers] if body.competing_buyers else None
+        result = AutonomousAllocationEngine.run_competing_allocation(
+            db=db,
+            listing_id=body.listing_id,
+            competing_buyers=buyers_data
+        )
+        return result
+    except ValueError as exc:
+        raise HTTPException(400, detail=str(exc))
+
+
+@app.get("/negotiations/activity-feed")
+def get_negotiations_activity_feed(
+    limit: int = 50,
+    db: Session = Depends(get_session)
+):
+    """
+    Returns real-time AI Agent Activity & Negotiation Feed across listings, bids, rounds, and allocations.
+    Backed by database records in bid_audit_logs and agent_events.
+    """
+    logs = db.exec(
+        select(models.BidAuditLog)
+        .order_by(models.BidAuditLog.created_at.desc())
+        .limit(limit)
+    ).all()
+    feed = []
+    for log in logs:
+        feed.append({
+            "id": f"bid-audit-{log.id}",
+            "type": "bidding_round",
+            "bid_id": log.bid_id,
+            "action": log.action,
+            "actor_role": log.actor_role,
+            "actor_name": log.actor_name or "AI Agent",
+            "details": log.details,
+            "created_at": log.created_at.isoformat(),
+        })
+    return feed
+
+
+@app.get("/negotiations/listing/{listing_id}/allocations")
+def get_listing_allocations(
+    listing_id: int,
+    db: Session = Depends(get_session)
+):
+    """Fetch allocation breakdown and all associated orders/bids for a produce listing."""
+    batch = db.get(models.InventoryBatch, listing_id)
+    if not batch:
+        raise HTTPException(404, "Listing not found")
+    bids = db.exec(
+        select(models.Bid)
+        .where(models.Bid.listing_id == listing_id)
+        .order_by(models.Bid.created_at.desc())
+    ).all()
+    orders = db.exec(
+        select(models.Order)
+        .where(models.Order.batch_id == listing_id)
+        .order_by(models.Order.confirmed_at.desc())
+    ).all()
+    allocations = []
+    for order in orders:
+        buyer = db.get(models.Buyer, order.buyer_id)
+        allocations.append({
+            "order_id": order.id,
+            "buyer_id": order.buyer_id,
+            "buyer_name": buyer.name if buyer else f"Buyer #{order.buyer_id}",
+            "quantity": order.quantity,
+            "agreed_price": order.agreed_price,
+            "gross_value": order.gross_value,
+            "vehicle_id": order.vehicle_id,
+            "status": order.status,
+            "confirmed_at": order.confirmed_at.isoformat() if order.confirmed_at else None,
+        })
+    return {
+        "listing_id": batch.id,
+        "produce_type": batch.produce_type,
+        "quantity_available": batch.quantity_available,
+        "quantity_reserved": batch.quantity_reserved,
+        "status": batch.status,
+        "allocations": allocations,
+        "total_bids": len(bids),
+    }
 
 
 

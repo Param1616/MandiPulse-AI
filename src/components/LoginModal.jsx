@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "./Toast";
 import {
@@ -30,6 +31,7 @@ export default function LoginModal({ onLoginSuccess }) {
     loginDemoAccount,
   } = useAuth();
   const toast = useToast();
+  const backdropRef = useRef(null);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -52,7 +54,35 @@ export default function LoginModal({ onLoginSuccess }) {
     confirmPassword: "",
   });
 
+  // Lock body scroll and listen for Escape key
+  useEffect(() => {
+    if (!showLoginModal) return;
+
+    // Lock background scrolling
+    const originalOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    // Escape key listener
+    const handleKeyDown = (e) => {
+      if (e.key === "Escape") {
+        closeLogin();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+
+    return () => {
+      document.body.style.overflow = originalOverflow;
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [showLoginModal, closeLogin]);
+
   if (!showLoginModal) return null;
+
+  const handleBackdropClick = (e) => {
+    if (e.target === backdropRef.current) {
+      closeLogin();
+    }
+  };
 
   const handleLoginSubmit = async (e) => {
     e.preventDefault();
@@ -103,10 +133,11 @@ export default function LoginModal({ onLoginSuccess }) {
         role: loginModalRole,
         password: signupForm.password,
       });
-      toast(`Account created! Logged in as ${res.user.name} (${res.user.role.toUpperCase()})`, "success");
+
+      toast(`Account created! Welcome to MandiPulse, ${res.user.name}.`, "success");
       if (onLoginSuccess) onLoginSuccess(res.user.role);
     } catch (err) {
-      setError(err.message || "Registration failed. Email may already be in use.");
+      setError(err.message || "Failed to create account. Email may already be in use.");
     } finally {
       setLoading(false);
     }
@@ -126,124 +157,229 @@ export default function LoginModal({ onLoginSuccess }) {
     }
   };
 
-  return (
-    <div className="modal-backdrop" onClick={closeLogin}>
+  const modalNode = (
+    <div
+      ref={backdropRef}
+      className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
+      onClick={handleBackdropClick}
+      style={{
+        position: "fixed",
+        top: 0,
+        left: 0,
+        right: 0,
+        bottom: 0,
+        zIndex: 9999,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        backgroundColor: "rgba(0, 0, 0, 0.55)",
+        backdropFilter: "blur(6px)",
+        padding: "16px",
+      }}
+    >
       <div
-        className="modal-box glass-card"
+        className="modal-box bg-white rounded-2xl shadow-2xl w-full max-w-md border border-stone-200"
         style={{
-          maxWidth: 520,
-          width: "95%",
-          padding: 0,
-          borderRadius: "var(--r-lg)",
+          maxWidth: "480px",
+          width: "100%",
+          backgroundColor: "#ffffff",
+          borderRadius: "20px",
+          boxShadow: "0 25px 60px -15px rgba(0, 0, 0, 0.35)",
+          border: "1px solid #e5e7eb",
           overflow: "hidden",
-          boxShadow: "0 24px 64px rgba(0,0,0,0.22)",
+          display: "flex",
+          flexDirection: "column",
+          maxHeight: "90vh",
+          animation: "modalFadeIn 180ms ease-out",
         }}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header */}
         <div
-          className="card-header"
           style={{
             padding: "20px 24px",
-            borderBottom: "1px solid var(--border-subtle)",
-            background: "linear-gradient(135deg, rgba(255,255,255,0.95) 0%, rgba(240,246,242,0.8) 100%)",
+            borderBottom: "1px solid #f3f4f6",
+            background: "linear-gradient(135deg, #ffffff 0%, #f7fdf9 100%)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
             <div
               style={{
-                width: 38,
-                height: 38,
-                borderRadius: "var(--r-sm)",
-                background: loginModalRole === "seller" ? "var(--lite-green-dim)" : "var(--burgundy-dim)",
-                color: loginModalRole === "seller" ? "var(--lite-green)" : "var(--burgundy)",
+                width: 40,
+                height: 40,
+                borderRadius: "10px",
+                background: loginModalRole === "seller" ? "#ecfdf5" : "#e0f2fe",
+                color: loginModalRole === "seller" ? "#166534" : "#0369a1",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
+                border: `1px solid ${loginModalRole === "seller" ? "#a7f3d0" : "#bae6fd"}`,
               }}
             >
-              {loginModalRole === "seller" ? <Store size={20} /> : <ShoppingBag size={20} />}
+              {loginModalRole === "seller" ? <Store size={22} /> : <ShoppingBag size={22} />}
             </div>
             <div>
-              <h2 style={{ fontSize: 18, margin: 0, color: "var(--cream)", fontWeight: 700 }}>
+              <h2 style={{ fontSize: 18, margin: 0, color: "#111827", fontWeight: 700 }}>
                 {loginModalMode === "signup"
                   ? `Register as a ${loginModalRole === "seller" ? "Seller / Farmer" : "Commercial Buyer"}`
                   : `Sign In to MandiPulse AI`}
               </h2>
-              <p style={{ margin: "2px 0 0 0", fontSize: 12.5, color: "var(--text-subtle)" }}>
+              <p style={{ margin: "2px 0 0 0", fontSize: 12.5, color: "#6b7280" }}>
                 {loginModalRole === "seller"
                   ? "Sell farm surplus, set price floors & manage bidding"
-                  : "Procure verified fresh surplus & participate in live bidding"}
+                  : "Procure verified fresh surplus & deploy AI buying agents"}
               </p>
             </div>
           </div>
-          <button className="btn-ghost" style={{ padding: 6, borderRadius: "50%" }} onClick={closeLogin}>
-            <X size={18} />
+
+          <button
+            onClick={closeLogin}
+            aria-label="Close modal"
+            style={{
+              width: 32,
+              height: 32,
+              borderRadius: "50%",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              color: "#6b7280",
+              background: "transparent",
+              border: "none",
+              cursor: "pointer",
+              transition: "all 150ms ease",
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.backgroundColor = "#f3f4f6";
+              e.currentTarget.style.color = "#111827";
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.backgroundColor = "transparent";
+              e.currentTarget.style.color = "#6b7280";
+            }}
+          >
+            <X size={19} />
           </button>
         </div>
 
-        {/* Role & Mode Switcher */}
+        {/* Role Selector & Tab Switches */}
         <div
           style={{
+            padding: "12px 20px",
+            backgroundColor: "#faf9f5",
+            borderBottom: "1px solid #e5e7eb",
             display: "flex",
             flexDirection: "column",
-            borderBottom: "1px solid var(--border-subtle)",
-            background: "rgba(240, 234, 224, 0.4)",
+            gap: 10,
           }}
         >
           {/* Target Role Selector */}
-          <div style={{ display: "flex", padding: "8px 16px 4px 16px", gap: 8 }}>
-            <button
-              type="button"
-              className={`btn btn-sm ${loginModalRole === "seller" ? "btn-primary" : "btn-ghost"}`}
-              style={{
-                flex: 1,
-                borderRadius: 20,
-                fontSize: 12,
-                background: loginModalRole === "seller" ? "var(--lite-green)" : undefined,
-                borderColor: loginModalRole === "seller" ? "var(--lite-green-border)" : undefined,
-              }}
-              onClick={() => setLoginModalRole("seller")}
-            >
-              <Store size={14} />
-              <span>Seller / Farmer</span>
-            </button>
-            <button
-              type="button"
-              className={`btn btn-sm ${loginModalRole === "buyer" ? "btn-primary" : "btn-ghost"}`}
-              style={{
-                flex: 1,
-                borderRadius: 20,
-                fontSize: 12,
-                background: loginModalRole === "buyer" ? "var(--burgundy)" : undefined,
-              }}
-              onClick={() => setLoginModalRole("buyer")}
-            >
-              <ShoppingBag size={14} />
-              <span>Wholesale Buyer / Kitchen</span>
-            </button>
+          <div>
+            <span style={{ fontSize: 11, fontWeight: 700, color: "#6b7280", textTransform: "uppercase", letterSpacing: "0.04em", display: "block", marginBottom: 6 }}>
+              Select Your Role
+            </span>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+              <button
+                type="button"
+                onClick={() => setLoginModalRole("seller")}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 8,
+                  padding: "8px 12px",
+                  borderRadius: "10px",
+                  fontSize: 13,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  transition: "all 150ms ease",
+                  border: loginModalRole === "seller" ? "2px solid #166534" : "1px solid #d1d5db",
+                  backgroundColor: loginModalRole === "seller" ? "#ecfdf5" : "#ffffff",
+                  color: loginModalRole === "seller" ? "#14532d" : "#4b5563",
+                  boxShadow: loginModalRole === "seller" ? "0 2px 4px rgba(22, 101, 52, 0.12)" : "none",
+                }}
+              >
+                <Store size={15} />
+                <span>Seller / Farmer</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setLoginModalRole("buyer")}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 8,
+                  padding: "8px 12px",
+                  borderRadius: "10px",
+                  fontSize: 13,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  transition: "all 150ms ease",
+                  border: loginModalRole === "buyer" ? "2px solid #0369a1" : "1px solid #d1d5db",
+                  backgroundColor: loginModalRole === "buyer" ? "#f0f9ff" : "#ffffff",
+                  color: loginModalRole === "buyer" ? "#0369a1" : "#4b5563",
+                  boxShadow: loginModalRole === "buyer" ? "0 2px 4px rgba(3, 105, 161, 0.12)" : "none",
+                }}
+              >
+                <ShoppingBag size={15} />
+                <span>Wholesale Buyer</span>
+              </button>
+            </div>
           </div>
 
           {/* Mode Switcher Tabs */}
-          <div style={{ display: "flex", padding: "4px 16px 8px 16px", gap: 6 }}>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "1fr 1fr",
+              backgroundColor: "#e5e7eb",
+              padding: "3px",
+              borderRadius: "10px",
+              gap: 4,
+            }}
+          >
             <button
               type="button"
-              className={`btn btn-sm ${loginModalMode === "login" ? "btn-primary" : "btn-ghost"}`}
-              style={{ flex: 1, borderRadius: 8, fontSize: 12 }}
               onClick={() => {
                 setLoginModalMode("login");
                 setError("");
+              }}
+              style={{
+                padding: "6px 12px",
+                borderRadius: "8px",
+                fontSize: 13,
+                fontWeight: loginModalMode === "login" ? 700 : 500,
+                border: "none",
+                cursor: "pointer",
+                transition: "all 150ms ease",
+                backgroundColor: loginModalMode === "login" ? "#ffffff" : "transparent",
+                color: loginModalMode === "login" ? "#111827" : "#6b7280",
+                boxShadow: loginModalMode === "login" ? "0 1px 3px rgba(0, 0, 0, 0.1)" : "none",
               }}
             >
               Sign In
             </button>
             <button
               type="button"
-              className={`btn btn-sm ${loginModalMode === "signup" ? "btn-primary" : "btn-ghost"}`}
-              style={{ flex: 1, borderRadius: 8, fontSize: 12 }}
               onClick={() => {
                 setLoginModalMode("signup");
                 setError("");
+              }}
+              style={{
+                padding: "6px 12px",
+                borderRadius: "8px",
+                fontSize: 13,
+                fontWeight: loginModalMode === "signup" ? 700 : 500,
+                border: "none",
+                cursor: "pointer",
+                transition: "all 150ms ease",
+                backgroundColor: loginModalMode === "signup" ? "#ffffff" : "transparent",
+                color: loginModalMode === "signup" ? "#111827" : "#6b7280",
+                boxShadow: loginModalMode === "signup" ? "0 1px 3px rgba(0, 0, 0, 0.1)" : "none",
               }}
             >
               Create Account
@@ -251,238 +387,360 @@ export default function LoginModal({ onLoginSuccess }) {
           </div>
         </div>
 
-        {/* Modal Body */}
-        <div className="card-body" style={{ maxHeight: "68vh", overflowY: "auto", padding: 24 }}>
+        {/* Modal Scrollable Form Body */}
+        <div style={{ overflowY: "auto", padding: "20px 24px 24px", flex: 1 }}>
           {error && (
             <div
               style={{
                 padding: "10px 14px",
-                borderRadius: "var(--r-sm)",
-                background: "rgba(239, 68, 68, 0.12)",
-                border: "1px solid rgba(239, 68, 68, 0.3)",
-                color: "#b91c1c",
-                fontSize: 12.5,
+                borderRadius: "8px",
+                backgroundColor: "#fef2f2",
+                border: "1px solid #fecaca",
+                color: "#991b1b",
+                fontSize: 13,
                 display: "flex",
                 alignItems: "center",
                 gap: 8,
                 marginBottom: 16,
               }}
             >
-              <AlertCircle size={16} />
+              <AlertCircle size={16} style={{ flexShrink: 0 }} />
               <span>{error}</span>
             </div>
           )}
 
-          {/* Mode 1: Sign In Form */}
+          {/* Form 1: Sign In */}
           {loginModalMode === "login" && (
             <form onSubmit={handleLoginSubmit} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
               <div>
-                <label className="form-label" style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                  <Mail size={13} />
+                <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 600, color: "#374151", marginBottom: 6 }}>
+                  <Mail size={14} color="#6b7280" />
                   <span>Email Address</span>
                 </label>
                 <input
                   type="email"
                   required
-                  className="input"
                   placeholder="e.g. farmer@mandipulse.com"
                   value={loginForm.email}
                   onChange={(e) => setLoginForm((p) => ({ ...p, email: e.target.value }))}
+                  style={{
+                    width: "100%",
+                    padding: "10px 14px",
+                    backgroundColor: "#ffffff",
+                    border: "1px solid #d1d5db",
+                    borderRadius: "10px",
+                    fontSize: 14,
+                    color: "#111827",
+                    outline: "none",
+                    boxSizing: "border-box",
+                  }}
+                  onFocus={(e) => {
+                    e.currentTarget.style.borderColor = "#166534";
+                    e.currentTarget.style.boxShadow = "0 0 0 3px rgba(22, 101, 52, 0.15)";
+                  }}
+                  onBlur={(e) => {
+                    e.currentTarget.style.borderColor = "#d1d5db";
+                    e.currentTarget.style.boxShadow = "none";
+                  }}
                 />
               </div>
 
               <div>
-                <label className="form-label" style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                  <Lock size={13} />
+                <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 600, color: "#374151", marginBottom: 6 }}>
+                  <Lock size={14} color="#6b7280" />
                   <span>Password</span>
                 </label>
                 <input
                   type="password"
                   required
-                  className="input"
                   placeholder="••••••••"
                   value={loginForm.password}
                   onChange={(e) => setLoginForm((p) => ({ ...p, password: e.target.value }))}
+                  style={{
+                    width: "100%",
+                    padding: "10px 14px",
+                    backgroundColor: "#ffffff",
+                    border: "1px solid #d1d5db",
+                    borderRadius: "10px",
+                    fontSize: 14,
+                    color: "#111827",
+                    outline: "none",
+                    boxSizing: "border-box",
+                  }}
+                  onFocus={(e) => {
+                    e.currentTarget.style.borderColor = "#166534";
+                    e.currentTarget.style.boxShadow = "0 0 0 3px rgba(22, 101, 52, 0.15)";
+                  }}
+                  onBlur={(e) => {
+                    e.currentTarget.style.borderColor = "#d1d5db";
+                    e.currentTarget.style.boxShadow = "none";
+                  }}
                 />
               </div>
 
               <button
                 type="submit"
                 disabled={loading}
-                className="btn btn-primary"
                 style={{
-                  marginTop: 6,
+                  marginTop: 4,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 8,
                   padding: "11px 18px",
+                  borderRadius: "10px",
                   fontSize: 14,
-                  background: loginModalRole === "seller" ? "var(--lite-green)" : "var(--burgundy)",
-                  borderColor: loginModalRole === "seller" ? "var(--lite-green-border)" : undefined,
+                  fontWeight: 600,
+                  color: "#ffffff",
+                  backgroundColor: loginModalRole === "seller" ? "#166534" : "#0369a1",
+                  border: "none",
+                  cursor: loading ? "not-allowed" : "pointer",
+                  boxShadow: "0 2px 6px rgba(0, 0, 0, 0.15)",
+                  transition: "all 150ms ease",
                 }}
               >
-                {loading ? "Authenticating..." : `Sign In as ${loginModalRole === "seller" ? "Seller" : "Buyer"}`}
-                <ArrowRight size={15} />
+                <span>{loading ? "Authenticating..." : `Sign In as ${loginModalRole === "seller" ? "Seller" : "Buyer"}`}</span>
+                <ArrowRight size={16} />
               </button>
 
-              {/* 1-Click Demo Accounts Box */}
+              {/* One-Click Demo Testing Credentials Box */}
               <div
                 style={{
-                  marginTop: 14,
+                  marginTop: 12,
                   padding: "14px 16px",
-                  borderRadius: "var(--r-md)",
-                  background: "rgba(240, 234, 224, 0.4)",
-                  border: "1px dashed var(--border)",
+                  borderRadius: "12px",
+                  backgroundColor: "#faf9f5",
+                  border: "1px dashed #d1d5db",
                 }}
               >
-                <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 8 }}>
-                  <Sparkles size={14} style={{ color: "var(--lite-green)" }} />
-                  <strong style={{ fontSize: 12, color: "var(--cream)" }}>One-Click Demo Testing Credentials:</strong>
+                <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 10 }}>
+                  <Sparkles size={15} color="#166534" />
+                  <strong style={{ fontSize: 12.5, color: "#111827" }}>One-Click Demo Instant Access:</strong>
                 </div>
-                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
                   <button
                     type="button"
-                    className="btn btn-sm btn-ghost"
-                    style={{
-                      flex: 1,
-                      fontSize: 11.5,
-                      border: "1px solid var(--lite-green-border)",
-                      background: "var(--lite-green-dim)",
-                      color: "var(--lite-green)",
-                      padding: "6px 10px",
-                    }}
                     onClick={() => handleQuickDemo("seller")}
                     disabled={loading}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: 6,
+                      fontSize: 12,
+                      fontWeight: 600,
+                      border: "1px solid #bbf7d0",
+                      backgroundColor: "#ecfdf5",
+                      color: "#166534",
+                      padding: "8px 10px",
+                      borderRadius: "8px",
+                      cursor: "pointer",
+                    }}
                   >
-                    <Store size={13} />
-                    <span>Demo Seller (Farmer Ramesh)</span>
+                    <Store size={14} />
+                    <span>Demo Farmer (Ramesh)</span>
                   </button>
                   <button
                     type="button"
-                    className="btn btn-sm btn-ghost"
-                    style={{
-                      flex: 1,
-                      fontSize: 11.5,
-                      border: "1px solid rgba(139, 38, 53, 0.3)",
-                      background: "var(--burgundy-dim)",
-                      color: "var(--burgundy)",
-                      padding: "6px 10px",
-                    }}
                     onClick={() => handleQuickDemo("buyer")}
                     disabled={loading}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: 6,
+                      fontSize: 12,
+                      fontWeight: 600,
+                      border: "1px solid #bae6fd",
+                      backgroundColor: "#f0f9ff",
+                      color: "#0369a1",
+                      padding: "8px 10px",
+                      borderRadius: "8px",
+                      cursor: "pointer",
+                    }}
                   >
-                    <ShoppingBag size={13} />
-                    <span>Demo Buyer (Retailer Priya)</span>
+                    <ShoppingBag size={14} />
+                    <span>Demo Buyer (Priya)</span>
                   </button>
                 </div>
-                <p style={{ margin: "6px 0 0 0", fontSize: 11, color: "var(--text-subtle)", textAlign: "center" }}>
-                  Password: <code>Password123!</code>
-                </p>
               </div>
             </form>
           )}
 
-          {/* Mode 2: Create Account Form */}
+          {/* Form 2: Create Account */}
           {loginModalMode === "signup" && (
             <form onSubmit={handleSignupSubmit} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
                 <div>
-                  <label className="form-label" style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                    <User size={13} />
+                  <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 600, color: "#374151", marginBottom: 5 }}>
+                    <User size={13} color="#6b7280" />
                     <span>Full Name *</span>
                   </label>
                   <input
                     type="text"
                     required
-                    className="input"
                     placeholder="e.g. Ramesh Sharma"
                     value={signupForm.name}
                     onChange={(e) => setSignupForm((p) => ({ ...p, name: e.target.value }))}
+                    style={{
+                      width: "100%",
+                      padding: "9px 12px",
+                      backgroundColor: "#ffffff",
+                      border: "1px solid #d1d5db",
+                      borderRadius: "8px",
+                      fontSize: 13.5,
+                      color: "#111827",
+                      outline: "none",
+                      boxSizing: "border-box",
+                    }}
                   />
                 </div>
                 <div>
-                  <label className="form-label" style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                    <Phone size={13} />
+                  <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 600, color: "#374151", marginBottom: 5 }}>
+                    <Phone size={13} color="#6b7280" />
                     <span>Phone Number</span>
                   </label>
                   <input
                     type="tel"
-                    className="input"
                     placeholder="+91-98201-XXXXX"
                     value={signupForm.phone}
                     onChange={(e) => setSignupForm((p) => ({ ...p, phone: e.target.value }))}
+                    style={{
+                      width: "100%",
+                      padding: "9px 12px",
+                      backgroundColor: "#ffffff",
+                      border: "1px solid #d1d5db",
+                      borderRadius: "8px",
+                      fontSize: 13.5,
+                      color: "#111827",
+                      outline: "none",
+                      boxSizing: "border-box",
+                    }}
                   />
                 </div>
               </div>
 
               <div>
-                <label className="form-label" style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                  <Mail size={13} />
+                <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 600, color: "#374151", marginBottom: 5 }}>
+                  <Mail size={13} color="#6b7280" />
                   <span>Email Address *</span>
                 </label>
                 <input
                   type="email"
                   required
-                  className="input"
                   placeholder="ramesh@myfarm.com"
                   value={signupForm.email}
                   onChange={(e) => setSignupForm((p) => ({ ...p, email: e.target.value }))}
+                  style={{
+                    width: "100%",
+                    padding: "9px 12px",
+                    backgroundColor: "#ffffff",
+                    border: "1px solid #d1d5db",
+                    borderRadius: "8px",
+                    fontSize: 13.5,
+                    color: "#111827",
+                    outline: "none",
+                    boxSizing: "border-box",
+                  }}
                 />
               </div>
 
               <div style={{ display: "grid", gridTemplateColumns: "1.2fr 1fr", gap: 10 }}>
                 <div>
-                  <label className="form-label" style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                    <Building size={13} />
-                    <span>{loginModalRole === "seller" ? "Farm / Supplier Name" : "Business / Kitchen Name"}</span>
+                  <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 600, color: "#374151", marginBottom: 5 }}>
+                    <Building size={13} color="#6b7280" />
+                    <span>{loginModalRole === "seller" ? "Farm / Supplier Name" : "Business / Kitchen"}</span>
                   </label>
                   <input
                     type="text"
-                    className="input"
-                    placeholder={loginModalRole === "seller" ? "e.g. Nashik Green Orchards" : "e.g. Fresh Catering Co."}
+                    placeholder={loginModalRole === "seller" ? "Nashik Green Orchards" : "Fresh Kitchen Co."}
                     value={signupForm.company_name}
                     onChange={(e) => setSignupForm((p) => ({ ...p, company_name: e.target.value }))}
+                    style={{
+                      width: "100%",
+                      padding: "9px 12px",
+                      backgroundColor: "#ffffff",
+                      border: "1px solid #d1d5db",
+                      borderRadius: "8px",
+                      fontSize: 13.5,
+                      color: "#111827",
+                      outline: "none",
+                      boxSizing: "border-box",
+                    }}
                   />
                 </div>
                 <div>
-                  <label className="form-label" style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                    <MapPin size={13} />
+                  <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 600, color: "#374151", marginBottom: 5 }}>
+                    <MapPin size={13} color="#6b7280" />
                     <span>Location</span>
                   </label>
                   <input
                     type="text"
-                    className="input"
                     placeholder="e.g. Nashik, MH"
                     value={signupForm.location}
                     onChange={(e) => setSignupForm((p) => ({ ...p, location: e.target.value }))}
+                    style={{
+                      width: "100%",
+                      padding: "9px 12px",
+                      backgroundColor: "#ffffff",
+                      border: "1px solid #d1d5db",
+                      borderRadius: "8px",
+                      fontSize: 13.5,
+                      color: "#111827",
+                      outline: "none",
+                      boxSizing: "border-box",
+                    }}
                   />
                 </div>
               </div>
 
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
                 <div>
-                  <label className="form-label" style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                    <Lock size={13} />
+                  <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 600, color: "#374151", marginBottom: 5 }}>
+                    <Lock size={13} color="#6b7280" />
                     <span>Password *</span>
                   </label>
                   <input
                     type="password"
                     required
-                    className="input"
                     placeholder="Min 6 characters"
                     value={signupForm.password}
                     onChange={(e) => setSignupForm((p) => ({ ...p, password: e.target.value }))}
+                    style={{
+                      width: "100%",
+                      padding: "9px 12px",
+                      backgroundColor: "#ffffff",
+                      border: "1px solid #d1d5db",
+                      borderRadius: "8px",
+                      fontSize: 13.5,
+                      color: "#111827",
+                      outline: "none",
+                      boxSizing: "border-box",
+                    }}
                   />
                 </div>
                 <div>
-                  <label className="form-label" style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                    <Lock size={13} />
-                    <span>Confirm Password *</span>
+                  <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 600, color: "#374151", marginBottom: 5 }}>
+                    <Lock size={13} color="#6b7280" />
+                    <span>Confirm *</span>
                   </label>
                   <input
                     type="password"
                     required
-                    className="input"
                     placeholder="Confirm password"
                     value={signupForm.confirmPassword}
                     onChange={(e) => setSignupForm((p) => ({ ...p, confirmPassword: e.target.value }))}
+                    style={{
+                      width: "100%",
+                      padding: "9px 12px",
+                      backgroundColor: "#ffffff",
+                      border: "1px solid #d1d5db",
+                      borderRadius: "8px",
+                      fontSize: 13.5,
+                      color: "#111827",
+                      outline: "none",
+                      boxSizing: "border-box",
+                    }}
                   />
                 </div>
               </div>
@@ -490,16 +748,25 @@ export default function LoginModal({ onLoginSuccess }) {
               <button
                 type="submit"
                 disabled={loading}
-                className="btn btn-primary"
                 style={{
-                  marginTop: 8,
+                  marginTop: 6,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 8,
                   padding: "11px 18px",
+                  borderRadius: "10px",
                   fontSize: 14,
-                  background: loginModalRole === "seller" ? "var(--lite-green)" : "var(--burgundy)",
-                  borderColor: loginModalRole === "seller" ? "var(--lite-green-border)" : undefined,
+                  fontWeight: 600,
+                  color: "#ffffff",
+                  backgroundColor: loginModalRole === "seller" ? "#166534" : "#0369a1",
+                  border: "none",
+                  cursor: loading ? "not-allowed" : "pointer",
+                  boxShadow: "0 2px 6px rgba(0, 0, 0, 0.15)",
+                  transition: "all 150ms ease",
                 }}
               >
-                {loading ? "Registering Account..." : `Complete ${loginModalRole === "seller" ? "Farmer" : "Buyer"} Registration`}
+                <span>{loading ? "Registering..." : `Complete ${loginModalRole === "seller" ? "Farmer" : "Buyer"} Registration`}</span>
                 <CheckCircle2 size={16} />
               </button>
             </form>
@@ -508,4 +775,6 @@ export default function LoginModal({ onLoginSuccess }) {
       </div>
     </div>
   );
+
+  return createPortal(modalNode, document.body);
 }
