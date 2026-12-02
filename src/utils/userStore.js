@@ -204,6 +204,24 @@ export function getAllUsers() {
   }
 }
 
+// Extract normalized 10-digit Indian phone digits
+export function extractPhoneDigits(phone) {
+  let digits = String(phone || "").replace(/\D/g, "");
+  if (digits.length === 12 && digits.startsWith("91")) {
+    digits = digits.slice(2);
+  }
+  return digits;
+}
+
+// Validate & format phone number strictly to 10 digits
+export function validateAndFormatPhone(phone) {
+  const digits = extractPhoneDigits(phone);
+  if (digits.length !== 10) {
+    throw new Error("Phone number must be exactly 10 digits (e.g. 9820111111).");
+  }
+  return `+91-${digits.slice(0, 5)}-${digits.slice(5)}`;
+}
+
 // Register a new user with their isolated partition
 export async function registerLocalUser({
   name,
@@ -223,6 +241,8 @@ export async function registerLocalUser({
     throw new Error("An account with this email address already exists.");
   }
 
+  const formattedPhone = phone && phone.trim() ? validateAndFormatPhone(phone) : "+91-98000-00000";
+
   const passwordHash = await hashPassword(password);
   const newUserId = `usr_${role}_${Date.now()}`;
   const entityId = users.filter((u) => u.role === role).length + 1;
@@ -233,7 +253,7 @@ export async function registerLocalUser({
     name: name.trim(),
     role: role === "buyer" ? "buyer" : "seller",
     company_name: company_name.trim() || `${name.trim()}'s ${role === "seller" ? "Farm" : "Enterprises"}`,
-    phone: phone.trim() || "+91 98000 00000",
+    phone: formattedPhone,
     location: location.trim() || "Mumbai, Maharashtra",
     supplier_id: role === "seller" ? entityId : undefined,
     buyer_id: role === "buyer" ? entityId : undefined,
@@ -271,15 +291,26 @@ export async function registerLocalUser({
   return createSession(newUser);
 }
 
-// Authenticate user with password verification
-export async function loginLocalUser(email, password) {
+// Authenticate user with email or 10-digit phone verification
+export async function loginLocalUser(emailOrCreds, password) {
   initializeUserStore();
   const users = getAllUsers();
-  const normalizedEmail = email.trim().toLowerCase();
 
-  const user = users.find((u) => u.email.toLowerCase() === normalizedEmail);
+  let user = null;
+  if (emailOrCreds && typeof emailOrCreds === "object" && emailOrCreds.phone) {
+    const phoneDigits = extractPhoneDigits(emailOrCreds.phone);
+    if (phoneDigits.length !== 10) {
+      throw new Error("Phone number must be exactly 10 digits (e.g. 9820111111).");
+    }
+    user = users.find((u) => u.phone && extractPhoneDigits(u.phone) === phoneDigits);
+  } else {
+    const emailStr = typeof emailOrCreds === "object" ? emailOrCreds.email : emailOrCreds;
+    const normalizedEmail = String(emailStr || "").trim().toLowerCase();
+    user = users.find((u) => u.email.toLowerCase() === normalizedEmail);
+  }
+
   if (!user) {
-    throw new Error("No account found with this email address. Please register.");
+    throw new Error("No account found with those credentials. Please register.");
   }
 
   const hash = await hashPassword(password);

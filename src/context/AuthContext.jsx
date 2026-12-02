@@ -126,16 +126,34 @@ export function AuthProvider({ children }) {
   }, [refreshAppData]);
 
   // Login handler with Dual Backend + Local Resilience
-  const login = async (email, password) => {
+  const login = async (emailOrCreds, password) => {
+    const payload =
+      emailOrCreds && typeof emailOrCreds === "object"
+        ? { ...emailOrCreds, password }
+        : { email: emailOrCreds, password };
+
     let res = null;
     try {
-      res = await api.login({ email, password });
-    } catch {
-      // Backend down or error: use secure local store
-      res = await loginLocalUser(email, password);
+      res = await api.login(payload);
+    } catch (err) {
+      if (err.status) throw err;
+      // Backend unreachable: use secure local store
+      res = await loginLocalUser(emailOrCreds, password);
     }
 
     if (res && res.user) {
+      localStorage.setItem("mandipulse_token", res.token);
+      localStorage.setItem("mandipulse_user", JSON.stringify(res.user));
+      localStorage.setItem("mandipulse_role", res.user.role);
+      localStorage.setItem(
+        "mandipulse_session",
+        JSON.stringify({
+          token: res.token,
+          user: res.user,
+          expiresAt: Date.now() + 7 * 24 * 3600 * 1000,
+        })
+      );
+
       setToken(res.token);
       setUser(res.user);
       setRole(res.user.role);
@@ -148,6 +166,8 @@ export function AuthProvider({ children }) {
           location: res.user.location,
           contact: res.user.phone,
         };
+        localStorage.setItem("mandipulse_seller", JSON.stringify(sellerObj));
+        localStorage.removeItem("mandipulse_buyer");
         setSellerUser(sellerObj);
         setBuyerUser(null);
       } else {
@@ -157,6 +177,8 @@ export function AuthProvider({ children }) {
           location: res.user.location,
           contact: res.user.phone,
         };
+        localStorage.setItem("mandipulse_buyer", JSON.stringify(buyerObj));
+        localStorage.removeItem("mandipulse_seller");
         setBuyerUser(buyerObj);
         setSellerUser(null);
       }
@@ -172,12 +194,25 @@ export function AuthProvider({ children }) {
     let res = null;
     try {
       res = await api.signup(formData);
-    } catch {
-      // Backend down or error: use local user store
+    } catch (err) {
+      if (err.status) throw err;
+      // Backend unreachable: use local user store
       res = await registerLocalUser(formData);
     }
 
     if (res && res.user) {
+      localStorage.setItem("mandipulse_token", res.token);
+      localStorage.setItem("mandipulse_user", JSON.stringify(res.user));
+      localStorage.setItem("mandipulse_role", res.user.role);
+      localStorage.setItem(
+        "mandipulse_session",
+        JSON.stringify({
+          token: res.token,
+          user: res.user,
+          expiresAt: Date.now() + 7 * 24 * 3600 * 1000,
+        })
+      );
+
       setToken(res.token);
       setUser(res.user);
       setRole(res.user.role);
@@ -190,6 +225,8 @@ export function AuthProvider({ children }) {
           location: res.user.location,
           contact: res.user.phone,
         };
+        localStorage.setItem("mandipulse_seller", JSON.stringify(sellerObj));
+        localStorage.removeItem("mandipulse_buyer");
         setSellerUser(sellerObj);
         setBuyerUser(null);
       } else {
@@ -199,6 +236,8 @@ export function AuthProvider({ children }) {
           location: res.user.location,
           contact: res.user.phone,
         };
+        localStorage.setItem("mandipulse_buyer", JSON.stringify(buyerObj));
+        localStorage.removeItem("mandipulse_seller");
         setBuyerUser(buyerObj);
         setSellerUser(null);
       }

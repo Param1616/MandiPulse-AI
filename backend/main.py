@@ -7,6 +7,7 @@ interactive & automated bidding, multi-agent coordination, and n8n workflow inte
 from __future__ import annotations
 
 import os
+import re
 import logging
 from datetime import datetime, timezone, timedelta
 from typing import List, Optional, Any, Dict
@@ -91,6 +92,27 @@ def on_startup():
 # Pydantic Schemas
 # ============================================================
 
+def _extract_phone_digits(phone: str) -> str:
+    """Extract normalized 10-digit Indian phone digits, stripping optional +91 prefix."""
+    digits = re.sub(r"\D", "", phone or "")
+    if len(digits) == 12 and digits.startswith("91"):
+        digits = digits[2:]
+    return digits
+
+
+def _normalize_phone(phone: Optional[str]) -> Optional[str]:
+    """Validate and format an Indian 10-digit phone number."""
+    if phone is None or not phone.strip():
+        return None
+    digits = _extract_phone_digits(phone)
+    if len(digits) != 10:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Phone number must be exactly 10 digits (e.g. 9820111111).",
+        )
+    return f"+91-{digits[:5]}-{digits[5:]}"
+
+
 class SignupRequest(BaseModel):
     name: str
     email: str
@@ -101,7 +123,8 @@ class SignupRequest(BaseModel):
     location: str = "Mumbai, MH"
 
 class LoginRequest(BaseModel):
-    email: str
+    email: Optional[str] = None
+    phone: Optional[str] = None
     password: str
 
 class SupplierCreate(BaseModel):
@@ -266,6 +289,8 @@ def signup(req: SignupRequest, db: Session = Depends(get_session)):
     if role_clean not in ("seller", "buyer"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Role must be either 'seller' or 'buyer'.")
 
+    normalized_phone = _normalize_phone(req.phone)
+
     # Create linked entity
     supplier_id = None
     buyer_id = None
@@ -273,7 +298,7 @@ def signup(req: SignupRequest, db: Session = Depends(get_session)):
     if role_clean == "seller":
         sup = models.Supplier(
             name=req.company_name or req.name,
-            contact=req.phone or email_clean,
+            contact=normalized_phone or email_clean,
             location=req.location,
             lat=19.9975 if "nashik" in req.location.lower() else (18.5204 if "pune" in req.location.lower() else 19.0760),
             lng=73.7898 if "nashik" in req.location.lower() else (73.8567 if "pune" in req.location.lower() else 72.8777),
@@ -287,7 +312,7 @@ def signup(req: SignupRequest, db: Session = Depends(get_session)):
             name=req.company_name or req.name,
             buyer_type="retailer",
             location=req.location,
-            contact=req.phone or email_clean,
+            contact=normalized_phone or email_clean,
             lat=19.0760 if "mumbai" in req.location.lower() else (19.1334 if "powai" in req.location.lower() else 18.5204),
             lng=72.8777 if "mumbai" in req.location.lower() else (72.9133 if "powai" in req.location.lower() else 73.8567),
         )
@@ -302,7 +327,7 @@ def signup(req: SignupRequest, db: Session = Depends(get_session)):
         email=email_clean,
         hashed_password=hash_password(req.password),
         role=role_clean,
-        phone=req.phone,
+        phone=normalized_phone,
         company_name=req.company_name,
         location=req.location,
         supplier_id=supplier_id,
@@ -332,14 +357,34 @@ def signup(req: SignupRequest, db: Session = Depends(get_session)):
 
 @app.post("/auth/login")
 def login(req: LoginRequest, db: Session = Depends(get_session)):
-    """Authenticate user with email and password, returning persistent bearer token."""
-    email_clean = req.email.strip().lower()
-    user = db.exec(select(models.User).where(models.User.email == email_clean)).first()
-    
+    """Authenticate user with email or 10-digit phone number and password, returning persistent bearer token."""
+    user = None
+
+    if req.phone and req.phone.strip():
+        phone_digits = _extract_phone_digits(req.phone)
+        if len(phone_digits) != 10:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Phone number must be exactly 10 digits (e.g. 9820111111).",
+            )
+        all_users = db.exec(select(models.User)).all()
+        user = next(
+            (u for u in all_users if u.phone and _extract_phone_digits(u.phone) == phone_digits),
+            None,
+        )
+    elif req.email and req.email.strip():
+        email_clean = req.email.strip().lower()
+        user = db.exec(select(models.User).where(models.User.email == email_clean)).first()
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please provide an email address or 10-digit phone number.",
+        )
+
     if not user or not verify_password(req.password, user.hashed_password):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid email or password. Please check your credentials.",
+            detail="Invalid credentials. Please check your email/phone and password.",
         )
         
     if not user.is_active:

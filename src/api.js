@@ -27,7 +27,9 @@ async function request(path, options = {}) {
 
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
-    throw new Error(err.detail || "Request failed");
+    const error = new Error(err.detail || "Request failed");
+    error.status = res.status;
+    throw error;
   }
   return res.json();
 }
@@ -67,15 +69,21 @@ export const api = {
   signup: async (body) => {
     try {
       return await request("/auth/signup", { method: "POST", body: JSON.stringify(body) });
-    } catch {
-      throw new Error("Backend offline. Handled by local store.");
+    } catch (err) {
+      if (err.status) throw err;
+      const offlineErr = new Error("Backend offline. Handled by local store.");
+      offlineErr.isNetworkError = true;
+      throw offlineErr;
     }
   },
   login: async (body) => {
     try {
       return await request("/auth/login", { method: "POST", body: JSON.stringify(body) });
-    } catch {
-      throw new Error("Backend offline. Handled by local store.");
+    } catch (err) {
+      if (err.status) throw err;
+      const offlineErr = new Error("Backend offline. Handled by local store.");
+      offlineErr.isNetworkError = true;
+      throw offlineErr;
     }
   },
   getMe: () => request("/auth/me"),

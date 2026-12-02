@@ -37,8 +37,10 @@ export default function LoginModal({ onLoginSuccess }) {
   const [error, setError] = useState("");
 
   // Sign In state
+  const [loginMethod, setLoginMethod] = useState("email"); // "email" | "phone"
   const [loginForm, setLoginForm] = useState({
     email: "",
+    phone: "",
     password: "",
   });
 
@@ -53,6 +55,8 @@ export default function LoginModal({ onLoginSuccess }) {
     password: "",
     confirmPassword: "",
   });
+
+  const sanitizePhoneDigits = (val) => String(val || "").replace(/\D/g, "").slice(0, 10);
 
   // Lock body scroll and listen for Escape key
   useEffect(() => {
@@ -87,17 +91,28 @@ export default function LoginModal({ onLoginSuccess }) {
   const handleLoginSubmit = async (e) => {
     e.preventDefault();
     setError("");
-    if (!loginForm.email || !loginForm.password) {
+    if (loginMethod === "phone") {
+      if (!/^\d{10}$/.test(loginForm.phone)) {
+        setError("Please enter a valid 10-digit phone number (e.g. 9820111111).");
+        return;
+      }
+      if (!loginForm.password) {
+        setError("Please provide your password.");
+        return;
+      }
+    } else if (!loginForm.email || !loginForm.password) {
       setError("Please provide both email and password.");
       return;
     }
     setLoading(true);
     try {
-      const res = await login(loginForm.email, loginForm.password);
+      const credentials =
+        loginMethod === "phone" ? { phone: loginForm.phone } : loginForm.email;
+      const res = await login(credentials, loginForm.password);
       toast(`Welcome back, ${res.user.name}!`, "success");
       if (onLoginSuccess) onLoginSuccess(res.user.role);
     } catch (err) {
-      setError(err.message || "Invalid credentials. Please verify your email and password.");
+      setError(err.message || "Invalid credentials. Please verify your details and password.");
     } finally {
       setLoading(false);
     }
@@ -109,6 +124,11 @@ export default function LoginModal({ onLoginSuccess }) {
 
     if (!signupForm.name || !signupForm.email || !signupForm.password) {
       setError("Name, email and password are required.");
+      return;
+    }
+
+    if (!/^\d{10}$/.test(signupForm.phone)) {
+      setError("Phone number must be exactly 10 digits (e.g. 9820111111).");
       return;
     }
 
@@ -127,7 +147,7 @@ export default function LoginModal({ onLoginSuccess }) {
       const res = await signup({
         name: signupForm.name,
         email: signupForm.email,
-        phone: signupForm.phone,
+        phone: `+91-${signupForm.phone.slice(0, 5)}-${signupForm.phone.slice(5)}`,
         company_name: signupForm.company_name,
         location: signupForm.location,
         role: loginModalRole,
@@ -412,38 +432,153 @@ export default function LoginModal({ onLoginSuccess }) {
           {/* Form 1: Sign In */}
           {loginModalMode === "login" && (
             <form onSubmit={handleLoginSubmit} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-              <div>
-                <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 600, color: "#374151", marginBottom: 6 }}>
-                  <Mail size={14} color="#6b7280" />
-                  <span>Email Address</span>
-                </label>
-                <input
-                  type="email"
-                  required
-                  placeholder="e.g. farmer@mandipulse.com"
-                  value={loginForm.email}
-                  onChange={(e) => setLoginForm((p) => ({ ...p, email: e.target.value }))}
-                  style={{
-                    width: "100%",
-                    padding: "10px 14px",
-                    backgroundColor: "#ffffff",
-                    border: "1px solid #d1d5db",
-                    borderRadius: "10px",
-                    fontSize: 14,
-                    color: "#111827",
-                    outline: "none",
-                    boxSizing: "border-box",
-                  }}
-                  onFocus={(e) => {
-                    e.currentTarget.style.borderColor = "#166534";
-                    e.currentTarget.style.boxShadow = "0 0 0 3px rgba(22, 101, 52, 0.15)";
-                  }}
-                  onBlur={(e) => {
-                    e.currentTarget.style.borderColor = "#d1d5db";
-                    e.currentTarget.style.boxShadow = "none";
-                  }}
-                />
+              {/* Email vs 10-Digit Phone Sign-In Toggle (for both Buyers & Sellers) */}
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                <span style={{ fontSize: 12, fontWeight: 600, color: "#6b7280" }}>
+                  Sign in with:
+                </span>
+                <div style={{ display: "inline-flex", backgroundColor: "#f3f4f6", padding: 3, borderRadius: "8px", gap: 4 }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLoginMethod("email");
+                      setError("");
+                    }}
+                    style={{
+                      padding: "4px 10px",
+                      borderRadius: "6px",
+                      fontSize: 12,
+                      fontWeight: loginMethod === "email" ? 700 : 500,
+                      backgroundColor: loginMethod === "email" ? "#ffffff" : "transparent",
+                      color: loginMethod === "email" ? "#111827" : "#6b7280",
+                      boxShadow: loginMethod === "email" ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
+                      border: "none",
+                      cursor: "pointer",
+                    }}
+                  >
+                    Email
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLoginMethod("phone");
+                      setError("");
+                    }}
+                    style={{
+                      padding: "4px 10px",
+                      borderRadius: "6px",
+                      fontSize: 12,
+                      fontWeight: loginMethod === "phone" ? 700 : 500,
+                      backgroundColor: loginMethod === "phone" ? "#ffffff" : "transparent",
+                      color: loginMethod === "phone" ? "#111827" : "#6b7280",
+                      boxShadow: loginMethod === "phone" ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
+                      border: "none",
+                      cursor: "pointer",
+                    }}
+                  >
+                    Phone (+91)
+                  </button>
+                </div>
               </div>
+
+              {loginMethod === "email" ? (
+                <div>
+                  <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 600, color: "#374151", marginBottom: 6 }}>
+                    <Mail size={14} color="#6b7280" />
+                    <span>Email Address</span>
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    placeholder={loginModalRole === "seller" ? "e.g. farmer@mandipulse.com" : "e.g. buyer@mandipulse.com"}
+                    value={loginForm.email}
+                    onChange={(e) => setLoginForm((p) => ({ ...p, email: e.target.value }))}
+                    style={{
+                      width: "100%",
+                      padding: "10px 14px",
+                      backgroundColor: "#ffffff",
+                      border: "1px solid #d1d5db",
+                      borderRadius: "10px",
+                      fontSize: 14,
+                      color: "#111827",
+                      outline: "none",
+                      boxSizing: "border-box",
+                    }}
+                    onFocus={(e) => {
+                      e.currentTarget.style.borderColor = "#166534";
+                      e.currentTarget.style.boxShadow = "0 0 0 3px rgba(22, 101, 52, 0.15)";
+                    }}
+                    onBlur={(e) => {
+                      e.currentTarget.style.borderColor = "#d1d5db";
+                      e.currentTarget.style.boxShadow = "none";
+                    }}
+                  />
+                </div>
+              ) : (
+                <div>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 6 }}>
+                    <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 600, color: "#374151" }}>
+                      <Phone size={14} color="#6b7280" />
+                      <span>Phone Number (10 Digits)</span>
+                    </label>
+                    <span
+                      style={{
+                        fontSize: 11.5,
+                        fontWeight: 700,
+                        color: loginForm.phone.length === 10 ? "#059669" : "#6b7280",
+                      }}
+                    >
+                      {loginForm.phone.length}/10
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      border: "1px solid #d1d5db",
+                      borderRadius: "10px",
+                      overflow: "hidden",
+                      backgroundColor: "#ffffff",
+                    }}
+                  >
+                    <span
+                      style={{
+                        padding: "10px 12px",
+                        backgroundColor: "#f3f4f6",
+                        borderRight: "1px solid #d1d5db",
+                        fontSize: 13.5,
+                        fontWeight: 700,
+                        color: "#374151",
+                        userSelect: "none",
+                      }}
+                    >
+                      +91
+                    </span>
+                    <input
+                      type="tel"
+                      inputMode="numeric"
+                      maxLength={10}
+                      pattern="[0-9]{10}"
+                      required
+                      placeholder={loginModalRole === "seller" ? "9820111111" : "9910011111"}
+                      value={loginForm.phone}
+                      onChange={(e) =>
+                        setLoginForm((p) => ({ ...p, phone: sanitizePhoneDigits(e.target.value) }))
+                      }
+                      style={{
+                        width: "100%",
+                        padding: "10px 14px",
+                        backgroundColor: "#ffffff",
+                        border: "none",
+                        fontSize: 14,
+                        color: "#111827",
+                        outline: "none",
+                        boxSizing: "border-box",
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
 
               <div>
                 <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 600, color: "#374151", marginBottom: 6 }}>
@@ -596,27 +731,67 @@ export default function LoginModal({ onLoginSuccess }) {
                   />
                 </div>
                 <div>
-                  <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 600, color: "#374151", marginBottom: 5 }}>
-                    <Phone size={13} color="#6b7280" />
-                    <span>Phone Number</span>
-                  </label>
-                  <input
-                    type="tel"
-                    placeholder="+91-98201-XXXXX"
-                    value={signupForm.phone}
-                    onChange={(e) => setSignupForm((p) => ({ ...p, phone: e.target.value }))}
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 5 }}>
+                    <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 600, color: "#374151" }}>
+                      <Phone size={13} color="#6b7280" />
+                      <span>Phone Number *</span>
+                    </label>
+                    <span
+                      style={{
+                        fontSize: 11,
+                        fontWeight: 700,
+                        color: signupForm.phone.length === 10 ? "#059669" : "#6b7280",
+                      }}
+                    >
+                      {signupForm.phone.length}/10
+                    </span>
+                  </div>
+                  <div
                     style={{
-                      width: "100%",
-                      padding: "9px 12px",
-                      backgroundColor: "#ffffff",
+                      display: "flex",
+                      alignItems: "center",
                       border: "1px solid #d1d5db",
                       borderRadius: "8px",
-                      fontSize: 13.5,
-                      color: "#111827",
-                      outline: "none",
-                      boxSizing: "border-box",
+                      overflow: "hidden",
+                      backgroundColor: "#ffffff",
                     }}
-                  />
+                  >
+                    <span
+                      style={{
+                        padding: "9px 9px",
+                        backgroundColor: "#f3f4f6",
+                        borderRight: "1px solid #d1d5db",
+                        fontSize: 12.5,
+                        fontWeight: 700,
+                        color: "#374151",
+                        userSelect: "none",
+                      }}
+                    >
+                      +91
+                    </span>
+                    <input
+                      type="tel"
+                      inputMode="numeric"
+                      maxLength={10}
+                      pattern="[0-9]{10}"
+                      required
+                      placeholder="10 digits"
+                      value={signupForm.phone}
+                      onChange={(e) =>
+                        setSignupForm((p) => ({ ...p, phone: sanitizePhoneDigits(e.target.value) }))
+                      }
+                      style={{
+                        width: "100%",
+                        padding: "9px 10px",
+                        backgroundColor: "#ffffff",
+                        border: "none",
+                        fontSize: 13.5,
+                        color: "#111827",
+                        outline: "none",
+                        boxSizing: "border-box",
+                      }}
+                    />
+                  </div>
                 </div>
               </div>
 
