@@ -1,29 +1,32 @@
 import { createContext, useContext, useState, useEffect, useCallback } from "react";
 import { api } from "../api";
+import {
+  initializeUserStore,
+  getActiveSession,
+  clearSession,
+  loginLocalUser,
+  registerLocalUser,
+  getUserPartition,
+  saveUserPartition,
+} from "../utils/userStore";
 
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
-  const [token, setToken] = useState(() => localStorage.getItem("mandipulse_token") || "");
-  const [user, setUser] = useState(() => {
-    try {
-      const saved = localStorage.getItem("mandipulse_user");
-      return saved ? JSON.parse(saved) : null;
-    } catch {
-      return null;
-    }
-  });
+  // Initialize store on startup
+  useEffect(() => {
+    initializeUserStore();
+  }, []);
 
-  const [role, setRole] = useState(() => {
-    const savedRole = localStorage.getItem("mandipulse_role");
-    if (savedRole) return savedRole;
-    return user?.role || "seller";
-  });
+  const [session, setSession] = useState(() => getActiveSession());
+  const [token, setToken] = useState(() => session?.token || localStorage.getItem("mandipulse_token") || "");
+  const [user, setUser] = useState(() => session?.user || null);
+  const [role, setRole] = useState(() => session?.user?.role || localStorage.getItem("mandipulse_role") || "seller");
 
   const [sellerUser, setSellerUser] = useState(() => {
     try {
       const saved = localStorage.getItem("mandipulse_seller");
-      return saved ? JSON.parse(saved) : null;
+      return saved ? JSON.parse(saved) : (session?.user?.role === "seller" ? session.user : null);
     } catch {
       return null;
     }
@@ -32,7 +35,7 @@ export function AuthProvider({ children }) {
   const [buyerUser, setBuyerUser] = useState(() => {
     try {
       const saved = localStorage.getItem("mandipulse_buyer");
-      return saved ? JSON.parse(saved) : null;
+      return saved ? JSON.parse(saved) : (session?.user?.role === "buyer" ? session.user : null);
     } catch {
       return null;
     }
@@ -46,61 +49,71 @@ export function AuthProvider({ children }) {
   const [loginModalRole, setLoginModalRole] = useState("seller");
   const [loadingAuth, setLoadingAuth] = useState(true);
 
-  // Sync session on mount
+  // Sync session with backend or local store on mount
   const checkAuth = useCallback(async () => {
-    const savedToken = localStorage.getItem("mandipulse_token");
-    if (!savedToken) {
+    const active = getActiveSession();
+    if (!active) {
       setLoadingAuth(false);
       return;
     }
+
+    // Try backend verification first
     try {
       const res = await api.getMe();
       if (res && res.user) {
         setUser(res.user);
         setRole(res.user.role);
-        localStorage.setItem("mandipulse_user", JSON.stringify(res.user));
-        localStorage.setItem("mandipulse_role", res.user.role);
-
-        if (res.supplier) {
-          setSellerUser(res.supplier);
-          localStorage.setItem("mandipulse_seller", JSON.stringify(res.supplier));
-        } else {
-          setSellerUser(null);
-          localStorage.removeItem("mandipulse_seller");
-        }
-        if (res.buyer) {
-          setBuyerUser(res.buyer);
-          localStorage.setItem("mandipulse_buyer", JSON.stringify(res.buyer));
-        } else {
-          setBuyerUser(null);
-          localStorage.removeItem("mandipulse_buyer");
-        }
+        if (res.supplier) setSellerUser(res.supplier);
+        if (res.buyer) setBuyerUser(res.buyer);
       }
-    } catch (err) {
-      console.warn("Session expired or invalid:", err.message);
-      // Clean up invalid token
-      localStorage.removeItem("mandipulse_token");
-      localStorage.removeItem("mandipulse_user");
-      setToken("");
-      setUser(null);
+    } catch {
+      // Backend not running or token is local - retain active local session
+      setUser(active.user);
+      setRole(active.user.role);
+      if (active.user.role === "seller") {
+        setSellerUser({
+          id: active.user.supplier_id || 1,
+          name: active.user.name,
+          location: active.user.location,
+          contact: active.user.phone,
+        });
+      } else {
+        setBuyerUser({
+          id: active.user.buyer_id || 1,
+          name: active.user.name,
+          location: active.user.location,
+          contact: active.user.phone,
+        });
+      }
     } finally {
       setLoadingAuth(false);
     }
   }, []);
 
-  // Load suppliers, buyers and notifications
+  // Load notifications and entities
   const refreshAppData = useCallback(async () => {
     try {
-      const [sups, buys] = await Promise.all([api.suppliers(), api.buyers()]);
+      const [sups, buys] = await Promise.all([
+        api.suppliers().catch(() => []),
+        api.buyers().catch(() => []),
+      ]);
       setSuppliers(sups);
       setBuyers(buys);
 
       if (user) {
-        const notifs = await api.notifications({ user_id: user.id });
-        setNotifications(notifs || []);
+        const notifs = await api.notifications({ user_id: user.id }).catch(() => null);
+        if (notifs && notifs.length > 0) {
+          setNotifications(notifs);
+        } else {
+          // Read from user partition
+          const partition = getUserPartition(user.id);
+          if (partition?.notifications) {
+            setNotifications(partition.notifications);
+          }
+        }
       }
     } catch (err) {
-      console.error("Failed to load platform entity data:", err);
+      console.warn("Entity data refresh failed:", err);
     }
   }, [user]);
 
@@ -112,89 +125,104 @@ export function AuthProvider({ children }) {
     refreshAppData();
   }, [refreshAppData]);
 
-  // Login handler
+  // Login handler with Dual Backend + Local Resilience
   const login = async (email, password) => {
-    const res = await api.login({ email, password });
-    if (res.token && res.user) {
-      localStorage.setItem("mandipulse_token", res.token);
-      localStorage.setItem("mandipulse_user", JSON.stringify(res.user));
-      localStorage.setItem("mandipulse_role", res.user.role);
+    let res = null;
+    try {
+      res = await api.login({ email, password });
+    } catch {
+      // Backend down or error: use secure local store
+      res = await loginLocalUser(email, password);
+    }
 
+    if (res && res.user) {
       setToken(res.token);
       setUser(res.user);
       setRole(res.user.role);
+      setSession(res);
 
-      // Fetch linked entity
-      const meRes = await api.getMe();
-      if (meRes.supplier) {
-        setSellerUser(meRes.supplier);
-        localStorage.setItem("mandipulse_seller", JSON.stringify(meRes.supplier));
-      } else {
-        setSellerUser(null);
-        localStorage.removeItem("mandipulse_seller");
-      }
-      if (meRes.buyer) {
-        setBuyerUser(meRes.buyer);
-        localStorage.setItem("mandipulse_buyer", JSON.stringify(meRes.buyer));
-      } else {
+      if (res.user.role === "seller") {
+        const sellerObj = res.supplier || {
+          id: res.user.supplier_id || 1,
+          name: res.user.name,
+          location: res.user.location,
+          contact: res.user.phone,
+        };
+        setSellerUser(sellerObj);
         setBuyerUser(null);
-        localStorage.removeItem("mandipulse_buyer");
+      } else {
+        const buyerObj = res.buyer || {
+          id: res.user.buyer_id || 1,
+          name: res.user.name,
+          location: res.user.location,
+          contact: res.user.phone,
+        };
+        setBuyerUser(buyerObj);
+        setSellerUser(null);
       }
 
       setShowLoginModal(false);
       return res;
     }
+    throw new Error("Unable to log in. Please check your credentials.");
   };
 
-  // Signup handler
+  // Signup handler with Dual Backend + Local Resilience
   const signup = async (formData) => {
-    const res = await api.signup(formData);
-    if (res.token && res.user) {
-      localStorage.setItem("mandipulse_token", res.token);
-      localStorage.setItem("mandipulse_user", JSON.stringify(res.user));
-      localStorage.setItem("mandipulse_role", res.user.role);
+    let res = null;
+    try {
+      res = await api.signup(formData);
+    } catch {
+      // Backend down or error: use local user store
+      res = await registerLocalUser(formData);
+    }
 
+    if (res && res.user) {
       setToken(res.token);
       setUser(res.user);
       setRole(res.user.role);
+      setSession(res);
 
-      const meRes = await api.getMe();
-      if (meRes.supplier) {
-        setSellerUser(meRes.supplier);
-        localStorage.setItem("mandipulse_seller", JSON.stringify(meRes.supplier));
-      } else {
-        setSellerUser(null);
-        localStorage.removeItem("mandipulse_seller");
-      }
-      if (meRes.buyer) {
-        setBuyerUser(meRes.buyer);
-        localStorage.setItem("mandipulse_buyer", JSON.stringify(meRes.buyer));
-      } else {
+      if (res.user.role === "seller") {
+        const sellerObj = res.supplier || {
+          id: res.user.supplier_id || 1,
+          name: res.user.name,
+          location: res.user.location,
+          contact: res.user.phone,
+        };
+        setSellerUser(sellerObj);
         setBuyerUser(null);
-        localStorage.removeItem("mandipulse_buyer");
+      } else {
+        const buyerObj = res.buyer || {
+          id: res.user.buyer_id || 1,
+          name: res.user.name,
+          location: res.user.location,
+          contact: res.user.phone,
+        };
+        setBuyerUser(buyerObj);
+        setSellerUser(null);
       }
 
       setShowLoginModal(false);
       return res;
     }
+    throw new Error("Failed to create account.");
   };
 
-  // Quick Demo account switcher for testing
+  // Demo account switcher
   const loginDemoAccount = async (targetRole) => {
     const email = targetRole === "seller" ? "farmer@mandipulse.com" : "buyer@mandipulse.com";
     return login(email, "Password123!");
   };
 
+  // Logout handler
   const logout = () => {
-    localStorage.removeItem("mandipulse_token");
-    localStorage.removeItem("mandipulse_user");
-    localStorage.removeItem("mandipulse_role");
-    localStorage.removeItem("mandipulse_seller");
-    localStorage.removeItem("mandipulse_buyer");
+    clearSession();
     setToken("");
     setUser(null);
     setSellerUser(null);
     setBuyerUser(null);
+    setSession(null);
   };
 
   const openLogin = (mode = "login", targetRole = "seller") => {
@@ -205,6 +233,17 @@ export function AuthProvider({ children }) {
 
   const closeLogin = () => {
     setShowLoginModal(false);
+  };
+
+  // User's own isolated data partition helpers
+  const getCurrentUserPartition = () => {
+    if (!user) return null;
+    return getUserPartition(user.id);
+  };
+
+  const updateCurrentUserPartition = (data) => {
+    if (!user) return;
+    saveUserPartition(user.id, data);
   };
 
   return (
@@ -233,6 +272,8 @@ export function AuthProvider({ children }) {
         setLoginModalRole,
         refreshAppData,
         loadingAuth,
+        getCurrentUserPartition,
+        updateCurrentUserPartition,
       }}
     >
       {children}

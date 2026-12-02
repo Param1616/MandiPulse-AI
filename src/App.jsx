@@ -6,6 +6,11 @@ import LoginModal from "./components/LoginModal";
 import LandingPage from "./pages/LandingPage";
 import SellerDashboard from "./pages/SellerDashboard";
 import BuyerDashboard from "./pages/BuyerDashboard";
+import N8nAutomationHub from "./components/N8nAutomationHub";
+import ProtectedPortalGate from "./components/ProtectedPortalGate";
+import Footer from "./components/Footer";
+import LegalModals from "./components/LegalModals";
+import CookieBanner from "./components/CookieBanner";
 import {
   Leaf,
   Store,
@@ -16,23 +21,15 @@ import {
   User,
   ArrowRightLeft,
   X,
+  Workflow,
+  Lock,
 } from "lucide-react";
-
-const NAV_ITEMS = [
-  { id: "landing", label: "Home", icon: Globe2 },
-  { id: "seller", label: "Seller Portal", icon: Store, badge: "Sell" },
-  { id: "buyer", label: "Buyer Portal", icon: ShoppingBag, badge: "Buy" },
-];
-
-const PAGES = {
-  landing: LandingPage,
-  seller: SellerDashboard,
-  buyer: BuyerDashboard,
-};
 
 function AppContent() {
   const [page, setPage] = useState("landing");
   const [showNotifMenu, setShowNotifMenu] = useState(false);
+  const [activeLegalModal, setActiveLegalModal] = useState(null);
+
   const {
     user,
     role,
@@ -45,31 +42,34 @@ function AppContent() {
   } = useAuth();
   const toast = useToast();
 
-  const Page = PAGES[page] ?? LandingPage;
-
   const handleNavigate = (targetPage) => {
     if (targetPage === "seller") {
-      if (isAuthenticated && role === "buyer") {
+      if (!isAuthenticated) {
+        toast("Sign in required: Please authenticate to access the Farmer / Seller Portal.", "info");
+        openLogin("login", "seller");
+        setPage("seller"); // Gatekeeper will guard this view
+        return;
+      }
+      if (role !== "seller") {
         toast("Seller Portal requires a Farmer/Supplier account. Switch profile to continue.", "info");
         openLogin("login", "seller");
         return;
       }
-      if (!sellerUser && !isAuthenticated) {
-        openLogin("login", "seller");
-        return;
-      }
     } else if (targetPage === "buyer") {
-      if (isAuthenticated && role === "seller") {
-        toast("Buyer Portal requires a Commercial Buyer account. Switch profile to continue.", "info");
+      if (!isAuthenticated) {
+        toast("Sign in required: Please authenticate to access the Commercial Buyer Portal.", "info");
         openLogin("login", "buyer");
+        setPage("buyer"); // Gatekeeper will guard this view
         return;
       }
-      if (!buyerUser && !isAuthenticated) {
+      if (role !== "buyer") {
+        toast("Buyer Portal requires a Commercial Buyer account. Switch profile to continue.", "info");
         openLogin("login", "buyer");
         return;
       }
     }
     setPage(targetPage);
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   let activeEntityLabel = "Sign In";
@@ -83,11 +83,44 @@ function AppContent() {
     }
   }
 
-  const unreadNotifs = notifications.filter((n) => !n.is_read);
+  const unreadNotifs = (notifications || []).filter((n) => !n.is_read);
+
+  // Dynamic Navigation Items based on Authentication
+  const navItems = [
+    { id: "landing", label: "Home", icon: Globe2 },
+    {
+      id: "seller",
+      label: "Seller Portal",
+      icon: Store,
+      badge: isAuthenticated && role === "seller" ? "Farm Verified" : "Sign In",
+      locked: !isAuthenticated,
+    },
+    {
+      id: "buyer",
+      label: "Buyer Portal",
+      icon: ShoppingBag,
+      badge: isAuthenticated && role === "buyer" ? "Buyer Verified" : "Sign In",
+      locked: !isAuthenticated,
+    },
+    { id: "n8n", label: "n8n Automation", icon: Workflow, badge: "AI Agent" },
+  ];
 
   return (
     <>
-      <LoginModal onLoginSuccess={(targetRole) => setPage(targetRole)} />
+      <LoginModal
+        onLoginSuccess={(targetRole) => {
+          setPage(targetRole);
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        }}
+      />
+
+      <LegalModals
+        activeModal={activeLegalModal}
+        onClose={() => setActiveLegalModal(null)}
+        onSelectModal={(m) => setActiveLegalModal(m)}
+      />
+
+      <CookieBanner onOpenPolicy={() => setActiveLegalModal("cookies")} />
 
       <div className="app-container">
         {/* ── Top Navigation Bar ── */}
@@ -98,14 +131,17 @@ function AppContent() {
               <Leaf size={22} />
             </div>
             <div>
-              <div className="brand-name">MandiPulse AI</div>
+              <div className="brand-name">
+                <span>MandiPulse</span>
+                <span className="brand-ai-chip">AI 2.0</span>
+              </div>
               <div className="brand-tagline">Move Surplus · Recover Value</div>
             </div>
           </div>
 
-          {/* Center: 3 Primary Nav Tabs */}
+          {/* Center Navigation Tabs */}
           <nav className="nav-links-cluster">
-            {NAV_ITEMS.map((item) => {
+            {navItems.map((item) => {
               const Icon = item.icon;
               const isActive = page === item.id;
               return (
@@ -114,11 +150,17 @@ function AppContent() {
                   id={`nav-${item.id}`}
                   className={`nav-item-btn ${isActive ? "active" : ""}`}
                   onClick={() => handleNavigate(item.id)}
+                  title={item.locked ? "Sign in required to access this portal" : item.label}
                 >
                   <Icon size={17} />
                   <span>{item.label}</span>
+                  {item.locked && !isActive && <Lock size={12} color="#94a3b8" />}
                   {item.badge && (
-                    <span className={`nav-badge-pill ${item.badge.toLowerCase()}`}>
+                    <span
+                      className={`nav-badge-pill ${
+                        item.id === "seller" ? "sell" : item.id === "buyer" ? "buy" : "n8n"
+                      }`}
+                    >
                       {item.badge}
                     </span>
                   )}
@@ -129,42 +171,52 @@ function AppContent() {
 
           {/* Right Action Cluster */}
           <div className="nav-right-cluster">
-            {/* Account Profile / Login Button */}
             {isAuthenticated ? (
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                {/* Profile Badge / Switcher */}
                 <div
                   className="user-profile-badge"
                   onClick={() => openLogin("login", role === "seller" ? "buyer" : "seller")}
-                  title="Click to switch account"
+                  title="Click to switch profile or accounts"
                 >
                   <User size={15} color="var(--primary)" />
                   <span>{activeEntityLabel}</span>
                   <ArrowRightLeft size={13} color="var(--text-subtle)" />
                 </div>
 
+                {/* Logout Button */}
                 <button
                   className="btn-icon"
                   title="Logout"
                   onClick={() => {
                     logout();
                     setPage("landing");
-                    toast("Logged out successfully.", "info");
+                    toast("Logged out. Your local records remain encrypted on this device.", "info");
                   }}
                 >
                   <LogOut size={16} />
                 </button>
               </div>
             ) : (
-              <button
-                className="btn-primary"
-                style={{ padding: "8px 16px", fontSize: 13 }}
-                onClick={() => openLogin("login", "seller")}
-              >
-                Sign In
-              </button>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <button
+                  className="btn-secondary"
+                  style={{ padding: "8px 16px", fontSize: 13 }}
+                  onClick={() => openLogin("login", "seller")}
+                >
+                  Sign In
+                </button>
+                <button
+                  className="btn-primary"
+                  style={{ padding: "8px 16px", fontSize: 13 }}
+                  onClick={() => openLogin("signup", "seller")}
+                >
+                  Register
+                </button>
+              </div>
             )}
 
-            {/* Notifications Button */}
+            {/* Notifications Dropdown */}
             <div style={{ position: "relative" }}>
               <button
                 className="btn-icon"
@@ -175,25 +227,25 @@ function AppContent() {
                 {unreadNotifs.length > 0 && <span className="notif-unread-dot" />}
               </button>
 
-              {/* Notifications Dropdown Drawer */}
               {showNotifMenu && (
                 <div
                   style={{
                     position: "absolute",
                     top: "calc(100% + 10px)",
                     right: 0,
-                    width: 360,
+                    width: 380,
                     background: "#ffffff",
                     border: "1px solid var(--border)",
-                    borderRadius: "var(--r-lg)",
+                    borderRadius: "var(--r-xl)",
                     boxShadow: "var(--shadow-elevated)",
                     zIndex: 100,
                     overflow: "hidden",
+                    animation: "fadeInOverlay 0.15s ease-out",
                   }}
                 >
                   <div
                     style={{
-                      padding: "14px 18px",
+                      padding: "16px 20px",
                       borderBottom: "1px solid var(--border)",
                       display: "flex",
                       alignItems: "center",
@@ -202,8 +254,10 @@ function AppContent() {
                     }}
                   >
                     <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                      <Bell size={16} color="var(--primary)" />
-                      <strong style={{ fontSize: 14 }}>Notifications</strong>
+                      <Bell size={17} color="var(--primary)" />
+                      <strong style={{ fontSize: 14.5, color: "var(--primary-deep)" }}>
+                        Notifications & Alerts
+                      </strong>
                       {unreadNotifs.length > 0 && (
                         <span className="badge-clean badge-fresh" style={{ fontSize: 11 }}>
                           {unreadNotifs.length} new
@@ -218,25 +272,45 @@ function AppContent() {
                     </button>
                   </div>
 
-                  <div style={{ maxHeight: 340, overflowY: "auto", padding: "8px 0" }}>
-                    {notifications.length === 0 ? (
-                      <div style={{ padding: "28px 20px", textAlign: "center", color: "var(--text-subtle)", fontSize: 13 }}>
-                        No notifications yet.
+                  <div style={{ maxHeight: 360, overflowY: "auto", padding: "8px 0" }}>
+                    {!notifications || notifications.length === 0 ? (
+                      <div
+                        style={{
+                          padding: "36px 20px",
+                          textAlign: "center",
+                          color: "var(--text-subtle)",
+                          fontSize: 13.5,
+                        }}
+                      >
+                        No notifications yet. Activity will appear here.
                       </div>
                     ) : (
                       notifications.slice(0, 8).map((notif) => (
                         <div
                           key={notif.id}
                           style={{
-                            padding: "12px 18px",
+                            padding: "14px 20px",
                             borderBottom: "1px solid #f3f4f6",
                             background: notif.is_read ? "#ffffff" : "#f7fdf9",
                           }}
                         >
-                          <div style={{ fontWeight: 600, fontSize: 13, color: "var(--primary-deep)", marginBottom: 3 }}>
+                          <div
+                            style={{
+                              fontWeight: 700,
+                              fontSize: 13.5,
+                              color: "var(--primary-deep)",
+                              marginBottom: 4,
+                            }}
+                          >
                             {notif.title}
                           </div>
-                          <div style={{ fontSize: 12.5, color: "var(--text-secondary)", lineHeight: 1.4 }}>
+                          <div
+                            style={{
+                              fontSize: 12.5,
+                              color: "var(--text-secondary)",
+                              lineHeight: 1.45,
+                            }}
+                          >
                             {notif.message}
                           </div>
                         </div>
@@ -249,12 +323,46 @@ function AppContent() {
           </div>
         </header>
 
-        {/* ── Main View Area ── */}
+        {/* ── Main View Area with Gatekeeper Protection ── */}
         <main className="main-view-wrapper">
           <ErrorBoundary onGoHome={() => setPage("landing")}>
-            <Page onNavigate={(p) => handleNavigate(p)} />
+            {page === "landing" && (
+              <LandingPage
+                onNavigate={(p) => handleNavigate(p)}
+                onOpenN8nHub={() => setPage("n8n")}
+              />
+            )}
+
+            {page === "n8n" && <N8nAutomationHub />}
+
+            {page === "seller" &&
+              (!isAuthenticated || role !== "seller" ? (
+                <ProtectedPortalGate
+                  targetPortal="seller"
+                  onGoHome={() => setPage("landing")}
+                />
+              ) : (
+                <SellerDashboard />
+              ))}
+
+            {page === "buyer" &&
+              (!isAuthenticated || role !== "buyer" ? (
+                <ProtectedPortalGate
+                  targetPortal="buyer"
+                  onGoHome={() => setPage("landing")}
+                />
+              ) : (
+                <BuyerDashboard />
+              ))}
           </ErrorBoundary>
         </main>
+
+        {/* ── Comprehensive Modern Footer ── */}
+        <Footer
+          onNavigate={(p) => handleNavigate(p)}
+          onOpenLegal={(m) => setActiveLegalModal(m)}
+          onOpenN8nHub={() => setPage("n8n")}
+        />
       </div>
     </>
   );
